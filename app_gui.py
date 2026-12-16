@@ -1,6 +1,6 @@
 # -*- coding: utf-8 -*-
 """
-واجهة تطبيق التحقق من ملفات إحصائيات UDS وحفظها وتجميعها (Windows Desktop GUI)
+واجهة تطبيق التحقق الذكي وحفظ إحصائيات UDS وتجميعها (Windows Desktop GUI)
 """
 
 import os
@@ -8,11 +8,15 @@ import sys
 import subprocess
 import tkinter as tk
 from tkinter import ttk, filedialog, messagebox
-from bilan_validator import validate_bilan_file, save_and_aggregate, ValidationResult
+from bilan_validator import (
+    validate_bilan_file,
+    check_existing_save,
+    save_and_aggregate,
+    ValidationResult,
+)
 
 
 def resource_path(relative_path: str) -> str:
-    """الحصول على مسار الملف سواء عند التشغيل كـ .py أو كـ .exe (PyInstaller)"""
     if hasattr(sys, "_MEIPASS"):
         return os.path.join(sys._MEIPASS, relative_path)
     return os.path.join(os.path.dirname(os.path.abspath(__file__)), relative_path)
@@ -25,8 +29,8 @@ class BilanApp(tk.Tk):
     def __init__(self):
         super().__init__()
         self.title("تطبيق التحقق وحفظ إحصائيات UDS - EPSP Batna")
-        self.geometry("920x640")
-        self.minsize(820, 560)
+        self.geometry("950x660")
+        self.minsize(840, 580)
         self.configure(bg="#F4F6F9")
 
         self.selected_file: str = ""
@@ -38,22 +42,20 @@ class BilanApp(tk.Tk):
     def _build_ui(self):
         style = ttk.Style(self)
         style.theme_use("clam")
-        style.configure("Treeview", font=("Segoe UI", 10), rowheight=28)
+        style.configure("Treeview", font=("Segoe UI", 10), rowheight=30)
         style.configure("Treeview.Heading", font=("Segoe UI", 10, "bold"), background="#1F4E78", foreground="white")
 
-        # الشريط العلوي
         header = tk.Frame(self, bg="#1F4E78", height=64)
         header.pack(fill="x")
         tk.Label(
             header,
-            text="نظام التحقق من ملفات إحصائيات UDS وتجميعها (EPSP Batna)",
+            text="نظام التحقق الذكي من ملفات إحصائيات UDS وتجميعها (EPSP Batna)",
             font=("Segoe UI", 15, "bold"),
             bg="#1F4E78",
             fg="white",
             pady=16,
         ).pack()
 
-        # شريط الأزرار الرئيسي
         ctrl_frame = tk.Frame(self, bg="#F4F6F9", pady=12, padx=16)
         ctrl_frame.pack(fill="x")
 
@@ -118,7 +120,6 @@ class BilanApp(tk.Tk):
         )
         self.btn_template.pack(side="left", padx=8)
 
-        # بطاقة معلومات الملف
         info_frame = tk.LabelFrame(
             self,
             text=" معلومات الملف المحدد ",
@@ -133,16 +134,22 @@ class BilanApp(tk.Tk):
         self.lbl_file = tk.Label(info_frame, text="لم يتم اختيار ملف بعد", font=("Segoe UI", 10), bg="white", fg="#4A5568", anchor="e")
         self.lbl_file.pack(fill="x")
 
-        meta_row = tk.Frame(info_frame, bg="white", pady=4)
+        meta_row = tk.Frame(info_frame, bg="white", pady=6)
         meta_row.pack(fill="x")
-        self.lbl_uds = tk.Label(meta_row, text="UDS: -", font=("Segoe UI", 10, "bold"), bg="white", fg="#1A202C")
-        self.lbl_uds.pack(side="right", padx=(16, 0))
-        self.lbl_year = tk.Label(meta_row, text="السنة: -", font=("Segoe UI", 10, "bold"), bg="white", fg="#1A202C")
-        self.lbl_year.pack(side="right", padx=16)
-        self.lbl_trim = tk.Label(meta_row, text="الفصل: -", font=("Segoe UI", 10, "bold"), bg="white", fg="#1A202C")
-        self.lbl_trim.pack(side="right", padx=16)
 
-        # شريط النتيجة (سليم / خاطئ)
+        # فصل التسمية العربية عن القيمة الإنجليزية لمنع انقلاب النص (BiDi)
+        tk.Label(meta_row, text="الوحدة (UDS):", font=("Segoe UI", 10, "bold"), bg="white", fg="#4A5568").pack(side="right")
+        self.lbl_uds_val = tk.Label(meta_row, text="-", font=("Segoe UI", 10, "bold"), bg="white", fg="#1A202C")
+        self.lbl_uds_val.pack(side="right", padx=(18, 6))
+
+        tk.Label(meta_row, text="السنة:", font=("Segoe UI", 10, "bold"), bg="white", fg="#4A5568").pack(side="right")
+        self.lbl_year_val = tk.Label(meta_row, text="-", font=("Segoe UI", 10, "bold"), bg="white", fg="#1A202C")
+        self.lbl_year_val.pack(side="right", padx=(18, 6))
+
+        tk.Label(meta_row, text="الفصل:", font=("Segoe UI", 10, "bold"), bg="white", fg="#4A5568").pack(side="right")
+        self.lbl_trim_val = tk.Label(meta_row, text="-", font=("Segoe UI", 10, "bold"), bg="white", fg="#1A202C")
+        self.lbl_trim_val.pack(side="right", padx=(18, 6))
+
         self.status_banner = tk.Label(
             self,
             text="يرجى اختيار ملف إكسل للتحقق من صحته",
@@ -153,7 +160,6 @@ class BilanApp(tk.Tk):
         )
         self.status_banner.pack(fill="x", padx=16, pady=(0, 10))
 
-        # جدول الأخطاء
         table_frame = tk.Frame(self, bg="#F4F6F9")
         table_frame.pack(fill="both", expand=True, padx=16, pady=(0, 14))
 
@@ -164,8 +170,8 @@ class BilanApp(tk.Tk):
         self.tree.heading("message", text="تفاصيل الخطأ")
 
         self.tree.column("sheet", width=170, anchor="center")
-        self.tree.column("cell", width=90, anchor="center")
-        self.tree.column("message", width=580, anchor="e")
+        self.tree.column("cell", width=95, anchor="center")
+        self.tree.column("message", width=610, anchor="e")
 
         vsb = ttk.Scrollbar(table_frame, orient="vertical", command=self.tree.yview)
         self.tree.configure(yscrollcommand=vsb.set)
@@ -198,23 +204,31 @@ class BilanApp(tk.Tk):
         res = validate_bilan_file(path)
         self.last_result = res
 
-        self.lbl_uds.config(text=f"UDS: {res.uds or '-'}")
-        self.lbl_year.config(text=f"السنة: {res.annee or '-'}")
-        self.lbl_trim.config(text=f"الفصل: {res.trimestre or '-'}")
+        self.lbl_uds_val.config(text=res.uds or "-")
+        self.lbl_year_val.config(text=res.annee or "-")
+        self.lbl_trim_val.config(text=res.trimestre or "-")
 
         if res.is_valid:
-            self.status_banner.config(
-                text="✅  الملف سليم — جميع الدوال وقواعد التحقق صحيحة، يمكنك الحفظ الآن",
-                bg="#C6F6D5",
-                fg="#22543D",
-            )
+            existing = check_existing_save(res)
+            if existing:
+                self.status_banner.config(
+                    text="✅  الملف سليم — تنبيه: يوجد ملف محفوظ مسبقاً لهذه الوحدة وهذا الفصل",
+                    bg="#FEFCBF",
+                    fg="#744210",
+                )
+            else:
+                self.status_banner.config(
+                    text="✅  الملف سليم — جميع الدوال وقواعد التحقق صحيحة، يمكنك الحفظ الآن",
+                    bg="#C6F6D5",
+                    fg="#22543D",
+                )
             self.btn_save.config(state="normal")
         else:
-            self.status_banner.config(
-                text=f"❌  الملف خاطئ — تم العثور على {len(res.errors)} خطأ",
-                bg="#FED7D7",
-                fg="#742A2A",
-            )
+            if res.is_empty_file and len(res.errors) == 1:
+                banner_txt = "⚠️  الملف فارغ — لا يحتوي على أي أرقام إحصائية"
+            else:
+                banner_txt = f"❌  الملف خاطئ — تم العثور على {len(res.errors)} خطأ"
+            self.status_banner.config(text=banner_txt, bg="#FED7D7", fg="#742A2A")
             self.btn_save.config(state="disabled")
             for err in res.errors:
                 self.tree.insert("", "end", values=(err.message, err.cell, err.sheet))
@@ -230,16 +244,34 @@ class BilanApp(tk.Tk):
             )
             return
 
+        existing = check_existing_save(self.last_result)
+        if existing:
+            confirm = messagebox.askyesno(
+                "تأكيد الاستبدال",
+                f"يوجد ملف محفوظ مسبقاً لهذه الوحدة ({self.last_result.uds})\n"
+                f"في الفصل ({self.last_result.trimestre}) للسنة ({self.last_result.annee}):\n\n"
+                f"الملف: {os.path.basename(existing['path'])}\n"
+                f"تاريخ الحفظ السابق: {existing['modified_at']}\n\n"
+                "هل تريد استبداله وتحديث المجاميع السنوية ومجاميع EPSP Batna؟",
+            )
+            if not confirm:
+                return
+
         try:
-            out = save_and_aggregate(self.selected_file, self.template_path)
+            out = save_and_aggregate(self.selected_file, self.template_path, allow_overwrite=True)
             msg = (
                 "تم حفظ الملف وتحديث جميع المجاميع بنجاح!\n\n"
                 f"1. ملف الفصل للوحدة:\n{out['uds_trim_file']}\n\n"
-                f"2. الملف السنوي للوحدة (ANNUEL):\n{out['uds_annuel_file']}\n\n"
+                f"2. الملف السنوي للوحدة ANNUEL (يجمع {out['uds_trims_count']} فصل):\n{out['uds_annuel_file']}\n\n"
                 f"3. ملف EPSP Batna للفصل ({out['uds_count_in_trim']} وحدة):\n{out['epsp_trim_file']}\n\n"
                 f"4. ملف EPSP Batna السنوي ANNUEL ({out['uds_count_in_annuel']} وحدة):\n{out['epsp_annuel_file']}"
             )
             messagebox.showinfo("تم الحفظ بنجاح", msg)
+            self.status_banner.config(
+                text="✅  تم الحفظ وتحديث المجاميع بنجاح",
+                bg="#C6F6D5",
+                fg="#22543D",
+            )
         except Exception as e:
             messagebox.showerror("خطأ أثناء الحفظ", str(e))
 
