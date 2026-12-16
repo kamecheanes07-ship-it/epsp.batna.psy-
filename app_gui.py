@@ -1,6 +1,10 @@
 # -*- coding: utf-8 -*-
 """
-واجهة تطبيق التحقق الذكي وحفظ إحصائيات UDS وتجميعها (Windows Desktop GUI)
+النسخة الاحترافية المتكاملة لتطبيق إحصائيات UDS - EPSP Batna
+الميزات:
+1. فحص وحفظ ملف واحد بدقة عالية مع حماية الاستبدال وتقرير الأخطاء.
+2. فحص وحفظ عدة ملفات دفعة واحدة (Batch Mode).
+3. لوحة متابعة الوحدات الـ 14 (1ER / 2EME / 3EME / ANNUEL).
 """
 
 import os
@@ -12,6 +16,8 @@ from bilan_validator import (
     validate_bilan_file,
     check_existing_save,
     save_and_aggregate,
+    get_available_years,
+    get_uds_dashboard_status,
     ValidationResult,
 )
 
@@ -28,45 +34,93 @@ DEFAULT_TEMPLATE_NAME = "BILAN uds 2026-2027 nouveau .xlsx"
 class BilanApp(tk.Tk):
     def __init__(self):
         super().__init__()
-        self.title("تطبيق التحقق وحفظ إحصائيات UDS - EPSP Batna")
-        self.geometry("950x660")
-        self.minsize(840, 580)
-        self.configure(bg="#F4F6F9")
+        self.title("نظام إحصائيات UDS الاحترافي - EPSP Batna")
+        self.geometry("1040x720")
+        self.minsize(900, 620)
+        self.configure(bg="#F0F4F8")
 
         self.selected_file: str = ""
         self.last_result: ValidationResult | None = None
         self.template_path: str = resource_path(DEFAULT_TEMPLATE_NAME)
+        self.batch_results: list[tuple[str, ValidationResult]] = []
 
+        self._setup_styles()
         self._build_ui()
+        self.refresh_dashboard()
 
-    def _build_ui(self):
+    def _setup_styles(self):
         style = ttk.Style(self)
         style.theme_use("clam")
         style.configure("Treeview", font=("Segoe UI", 10), rowheight=30)
-        style.configure("Treeview.Heading", font=("Segoe UI", 10, "bold"), background="#1F4E78", foreground="white")
+        style.configure("Treeview.Heading", font=("Segoe UI", 10, "bold"), background="#1A365D", foreground="white")
+        style.configure("TNotebook.Tab", font=("Segoe UI", 11, "bold"), padding=[16, 8])
 
-        header = tk.Frame(self, bg="#1F4E78", height=64)
+    def _build_ui(self):
+        # الشريط العلوي
+        header = tk.Frame(self, bg="#1A365D", height=64)
         header.pack(fill="x")
         tk.Label(
             header,
-            text="نظام التحقق الذكي من ملفات إحصائيات UDS وتجميعها (EPSP Batna)",
+            text="نظام التحقق الذكي وتجميع إحصائيات UDS — EPSP Batna",
             font=("Segoe UI", 15, "bold"),
-            bg="#1F4E78",
+            bg="#1A365D",
             fg="white",
-            pady=16,
-        ).pack()
+            pady=14,
+        ).pack(side="right", padx=20)
 
-        ctrl_frame = tk.Frame(self, bg="#F4F6F9", pady=12, padx=16)
-        ctrl_frame.pack(fill="x")
+        tk.Button(
+            header,
+            text="📁 فتح مجلد الإحصائيات",
+            font=("Segoe UI", 10, "bold"),
+            bg="#2B6CB0",
+            fg="white",
+            relief="flat",
+            padx=14,
+            pady=6,
+            cursor="hand2",
+            command=self.on_open_stats_folder,
+        ).pack(side="left", padx=12, pady=12)
+
+        tk.Button(
+            header,
+            text="📄 تغيير القالب الفارغ",
+            font=("Segoe UI", 10),
+            bg="#E2E8F0",
+            fg="#1A202C",
+            relief="flat",
+            padx=12,
+            pady=6,
+            cursor="hand2",
+            command=self.on_select_template,
+        ).pack(side="left", padx=4, pady=12)
+
+        # التبويبات الرئيسية
+        self.notebook = ttk.Notebook(self)
+        self.notebook.pack(fill="both", expand=True, padx=12, pady=10)
+
+        self.tab_single = tk.Frame(self.notebook, bg="#F0F4F8")
+        self.tab_batch = tk.Frame(self.notebook, bg="#F0F4F8")
+        self.tab_dash = tk.Frame(self.notebook, bg="#F0F4F8")
+
+        self.notebook.add(self.tab_single, text="  🔍 فحص وحفظ ملف واحد  ")
+        self.notebook.add(self.tab_batch, text="  📚 فحص وحفظ عدة ملفات معاً  ")
+        self.notebook.add(self.tab_dash, text="  📊 لوحة متابعة الوحدات (14 UDS)  ")
+
+        self._build_single_tab()
+        self._build_batch_tab()
+        self._build_dash_tab()
+
+    # ==================== تبويب 1: ملف واحد ====================
+    def _build_single_tab(self):
+        ctrl = tk.Frame(self.tab_single, bg="#F0F4F8", pady=10, padx=10)
+        ctrl.pack(fill="x")
 
         self.btn_select = tk.Button(
-            ctrl_frame,
+            ctrl,
             text="📂  اختيار ملف إكسل للتحقق",
             font=("Segoe UI", 11, "bold"),
             bg="#2B6CB0",
             fg="white",
-            activebackground="#2C5282",
-            activeforeground="white",
             relief="flat",
             padx=18,
             pady=8,
@@ -76,13 +130,11 @@ class BilanApp(tk.Tk):
         self.btn_select.pack(side="right", padx=(8, 0))
 
         self.btn_save = tk.Button(
-            ctrl_frame,
+            ctrl,
             text="💾  حفظ الملف وتحديث المجاميع",
             font=("Segoe UI", 11, "bold"),
             bg="#2F855A",
             fg="white",
-            activebackground="#276749",
-            activeforeground="white",
             relief="flat",
             padx=18,
             pady=8,
@@ -92,51 +144,37 @@ class BilanApp(tk.Tk):
         )
         self.btn_save.pack(side="right", padx=8)
 
-        self.btn_open_folder = tk.Button(
-            ctrl_frame,
-            text="📁  فتح مجلد الإحصائيات",
-            font=("Segoe UI", 10),
-            bg="#4A5568",
+        self.btn_copy_errors = tk.Button(
+            ctrl,
+            text="📋  نسخ تقرير الأخطاء",
+            font=("Segoe UI", 10, "bold"),
+            bg="#DD6B20",
             fg="white",
             relief="flat",
             padx=14,
             pady=8,
             cursor="hand2",
-            command=self.on_open_stats_folder,
+            state="disabled",
+            command=self.on_copy_errors,
         )
-        self.btn_open_folder.pack(side="left")
-
-        self.btn_template = tk.Button(
-            ctrl_frame,
-            text="📄  تغيير القالب الفارغ",
-            font=("Segoe UI", 10),
-            bg="#E2E8F0",
-            fg="#1A202C",
-            relief="flat",
-            padx=12,
-            pady=8,
-            cursor="hand2",
-            command=self.on_select_template,
-        )
-        self.btn_template.pack(side="left", padx=8)
+        self.btn_copy_errors.pack(side="right", padx=8)
 
         info_frame = tk.LabelFrame(
-            self,
+            self.tab_single,
             text=" معلومات الملف المحدد ",
             font=("Segoe UI", 10, "bold"),
             bg="white",
             fg="#2D3748",
             padx=14,
-            pady=10,
+            pady=8,
         )
-        info_frame.pack(fill="x", padx=16, pady=(0, 10))
+        info_frame.pack(fill="x", padx=10, pady=(0, 8))
 
         self.lbl_file = tk.Label(info_frame, text="لم يتم اختيار ملف بعد", font=("Segoe UI", 10), bg="white", fg="#4A5568", anchor="e")
         self.lbl_file.pack(fill="x")
 
-        meta_row = tk.Frame(info_frame, bg="white", pady=6)
+        meta_row = tk.Frame(info_frame, bg="white", pady=4)
         meta_row.pack(fill="x")
-
         tk.Label(meta_row, text="الوحدة (UDS):", font=("Segoe UI", 10, "bold"), bg="white", fg="#4A5568").pack(side="right")
         self.lbl_uds_val = tk.Label(meta_row, text="-", font=("Segoe UI", 10, "bold"), bg="white", fg="#1A202C")
         self.lbl_uds_val.pack(side="right", padx=(18, 6))
@@ -150,59 +188,191 @@ class BilanApp(tk.Tk):
         self.lbl_trim_val.pack(side="right", padx=(18, 6))
 
         self.status_banner = tk.Label(
-            self,
+            self.tab_single,
             text="يرجى اختيار ملف إكسل للتحقق من صحته",
-            font=("Segoe UI", 13, "bold"),
-            bg="#EDF2F7",
+            font=("Segoe UI", 12, "bold"),
+            bg="#E2E8F0",
             fg="#2D3748",
             pady=10,
         )
-        self.status_banner.pack(fill="x", padx=16, pady=(0, 10))
+        self.status_banner.pack(fill="x", padx=10, pady=(0, 8))
 
-        table_frame = tk.Frame(self, bg="#F4F6F9")
-        table_frame.pack(fill="both", expand=True, padx=16, pady=(0, 14))
+        tbl_frame = tk.Frame(self.tab_single, bg="#F0F4F8")
+        tbl_frame.pack(fill="both", expand=True, padx=10, pady=(0, 10))
 
-        cols = ("message", "cell", "sheet")
-        self.tree = ttk.Treeview(table_frame, columns=cols, show="headings")
+        self.tree = ttk.Treeview(tbl_frame, columns=("message", "cell", "sheet"), show="headings")
         self.tree.heading("sheet", text="الورقة (Sheet)")
         self.tree.heading("cell", text="الخلية")
-        self.tree.heading("message", text="تفاصيل الخطأ")
-
+        self.tree.heading("message", text="تفاصيل الخطأ (انقر مرتين لعرض النص كاملاً)")
         self.tree.column("sheet", width=170, anchor="center")
         self.tree.column("cell", width=95, anchor="center")
-        self.tree.column("message", width=610, anchor="e")
+        self.tree.column("message", width=680, anchor="e")
+        self.tree.bind("<Double-1>", self.on_error_double_click)
 
-        vsb = ttk.Scrollbar(table_frame, orient="vertical", command=self.tree.yview)
+        vsb = ttk.Scrollbar(tbl_frame, orient="vertical", command=self.tree.yview)
         self.tree.configure(yscrollcommand=vsb.set)
         self.tree.pack(side="left", fill="both", expand=True)
         vsb.pack(side="right", fill="y")
 
-    def on_select_template(self):
-        path = filedialog.askopenfilename(
-            title="اختر ملف القالب الفارغ المعتمد",
-            filetypes=[("Excel Files", "*.xlsx")],
+    # ==================== تبويب 2: عدة ملفات دفعة واحدة ====================
+    def _build_batch_tab(self):
+        ctrl = tk.Frame(self.tab_batch, bg="#F0F4F8", pady=10, padx=10)
+        ctrl.pack(fill="x")
+
+        tk.Button(
+            ctrl,
+            text="📂  اختيار عدة ملفات إكسل معاً",
+            font=("Segoe UI", 11, "bold"),
+            bg="#2B6CB0",
+            fg="white",
+            relief="flat",
+            padx=16,
+            pady=8,
+            cursor="hand2",
+            command=self.on_batch_select,
+        ).pack(side="right", padx=(8, 0))
+
+        self.btn_batch_save = tk.Button(
+            ctrl,
+            text="💾  حفظ جميع الملفات السليمة دفعة واحدة",
+            font=("Segoe UI", 11, "bold"),
+            bg="#2F855A",
+            fg="white",
+            relief="flat",
+            padx=16,
+            pady=8,
+            cursor="hand2",
+            state="disabled",
+            command=self.on_batch_save_all,
         )
+        self.btn_batch_save.pack(side="right", padx=8)
+
+        self.lbl_batch_summary = tk.Label(
+            self.tab_batch,
+            text="اختر عدة ملفات UDS لفحصها جميعاً في لحظة واحدة",
+            font=("Segoe UI", 11, "bold"),
+            bg="#E2E8F0",
+            fg="#2D3748",
+            pady=8,
+        )
+        self.lbl_batch_summary.pack(fill="x", padx=10, pady=(0, 8))
+
+        tbl_frame = tk.Frame(self.tab_batch, bg="#F0F4F8")
+        tbl_frame.pack(fill="both", expand=True, padx=10, pady=(0, 10))
+
+        self.batch_tree = ttk.Treeview(tbl_frame, columns=("status", "trim", "uds", "file"), show="headings")
+        self.batch_tree.heading("file", text="اسم الملف")
+        self.batch_tree.heading("uds", text="الوحدة (UDS)")
+        self.batch_tree.heading("trim", text="الفصل")
+        self.batch_tree.heading("status", text="الحالة")
+        self.batch_tree.column("file", width=260, anchor="e")
+        self.batch_tree.column("uds", width=290, anchor="e")
+        self.batch_tree.column("trim", width=140, anchor="center")
+        self.batch_tree.column("status", width=220, anchor="center")
+        self.batch_tree.tag_configure("ok", background="#E6FFFA")
+        self.batch_tree.tag_configure("err", background="#FFF5F5")
+        self.batch_tree.tag_configure("empty", background="#EBF8FF")
+        self.batch_tree.bind("<Double-1>", self.on_batch_double_click)
+
+        vsb = ttk.Scrollbar(tbl_frame, orient="vertical", command=self.batch_tree.yview)
+        self.batch_tree.configure(yscrollcommand=vsb.set)
+        self.batch_tree.pack(side="left", fill="both", expand=True)
+        vsb.pack(side="right", fill="y")
+
+    # ==================== تبويب 3: لوحة متابعة الوحدات الـ 14 ====================
+    def _build_dash_tab(self):
+        ctrl = tk.Frame(self.tab_dash, bg="#F0F4F8", pady=10, padx=10)
+        ctrl.pack(fill="x")
+
+        tk.Label(ctrl, text="السنة الدراسية:", font=("Segoe UI", 11, "bold"), bg="#F0F4F8").pack(side="right", padx=(6, 0))
+        self.year_var = tk.StringVar(value="2026-2027")
+        self.cmb_year = ttk.Combobox(ctrl, textvariable=self.year_var, values=get_available_years(), state="readonly", width=14, font=("Segoe UI", 10))
+        self.cmb_year.pack(side="right", padx=8)
+        self.cmb_year.bind("<<ComboboxSelected>>", lambda _e: self.refresh_dashboard())
+
+        tk.Button(
+            ctrl,
+            text="🔄  تحديث اللوحة",
+            font=("Segoe UI", 10, "bold"),
+            bg="#2B6CB0",
+            fg="white",
+            relief="flat",
+            padx=14,
+            pady=6,
+            cursor="hand2",
+            command=self.refresh_dashboard,
+        ).pack(side="right", padx=8)
+
+        self.lbl_dash_stats = tk.Label(
+            self.tab_dash,
+            text="",
+            font=("Segoe UI", 11, "bold"),
+            bg="#EDF2F7",
+            fg="#1A365D",
+            pady=8,
+        )
+        self.lbl_dash_stats.pack(fill="x", padx=10, pady=(0, 8))
+
+        tbl_frame = tk.Frame(self.tab_dash, bg="#F0F4F8")
+        tbl_frame.pack(fill="both", expand=True, padx=10, pady=(0, 10))
+
+        self.dash_tree = ttk.Treeview(tbl_frame, columns=("ann", "t3", "t2", "t1", "uds"), show="headings")
+        self.dash_tree.heading("uds", text="وحدة الكشف والمتابعة (UDS)")
+        self.dash_tree.heading("t1", text="الفصل 1")
+        self.dash_tree.heading("t2", text="الفصل 2")
+        self.dash_tree.heading("t3", text="الفصل 3")
+        self.dash_tree.heading("ann", text="السنوي (ANNUEL)")
+        self.dash_tree.column("uds", width=420, anchor="e")
+        self.dash_tree.column("t1", width=120, anchor="center")
+        self.dash_tree.column("t2", width=120, anchor="center")
+        self.dash_tree.column("t3", width=120, anchor="center")
+        self.dash_tree.column("ann", width=140, anchor="center")
+
+        vsb = ttk.Scrollbar(tbl_frame, orient="vertical", command=self.dash_tree.yview)
+        self.dash_tree.configure(yscrollcommand=vsb.set)
+        self.dash_tree.pack(side="left", fill="both", expand=True)
+        vsb.pack(side="right", fill="y")
+
+    # ==================== الأحداث والمنطق ====================
+    def on_error_double_click(self, _event):
+        sel = self.tree.selection()
+        if not sel:
+            return
+        vals = self.tree.item(sel[0], "values")
+        if vals:
+            messagebox.showinfo(f"تفاصيل الخطأ - {vals[2]} ({vals[1]})", f"الورقة: {vals[2]}\nالخلية: {vals[1]}\n\n{vals[0]}")
+
+    def on_copy_errors(self):
+        if not self.last_result or not self.last_result.errors:
+            return
+        lines = [
+            f"تقرير أخطاء ملف: {os.path.basename(self.selected_file)}",
+            f"UDS: {self.last_result.uds or '-'} | السنة: {self.last_result.annee or '-'} | الفصل: {self.last_result.trimestre or '-'}",
+            "-" * 50,
+        ]
+        for idx, e in enumerate(self.last_result.errors, start=1):
+            lines.append(f"{idx}. [{e.sheet} | {e.cell}] {e.message}")
+        self.clipboard_clear()
+        self.clipboard_append("\n".join(lines))
+        messagebox.showinfo("تم النسخ", "تم نسخ تقرير الأخطاء كاملاً إلى الحافظة.")
+
+    def on_select_template(self):
+        path = filedialog.askopenfilename(title="اختر ملف القالب الفارغ المعتمد", filetypes=[("Excel Files", "*.xlsx")])
         if path:
             self.template_path = path
             messagebox.showinfo("تم", f"تم تحديد القالب الفارغ:\n{os.path.basename(path)}")
 
     def on_select_file(self):
-        path = filedialog.askopenfilename(
-            title="اختر ملف الإحصائيات للتحقق",
-            filetypes=[("Excel Files", "*.xlsx")],
-        )
+        path = filedialog.askopenfilename(title="اختر ملف الإحصائيات للتحقق", filetypes=[("Excel Files", "*.xlsx")])
         if not path:
             return
-
         self.selected_file = path
         self.lbl_file.config(text=f"الملف: {path}")
-
         for item in self.tree.get_children():
             self.tree.delete(item)
 
         res = validate_bilan_file(path)
         self.last_result = res
-
         self.lbl_uds_val.config(text=res.uds or "-")
         self.lbl_year_val.config(text=res.annee or "-")
         self.lbl_trim_val.config(text=res.trimestre or "-")
@@ -210,10 +380,10 @@ class BilanApp(tk.Tk):
         if res.is_empty_file:
             self.status_banner.config(
                 text="ℹ️  هذا هو القالب الفارغ (جميع الدوال سليمة، لكنه غير مملوء بالإحصائيات بعد — لا يُحفظ قبل ملئه)",
-                bg="#BEE3F8",
-                fg="#2A4365",
+                bg="#BEE3F8", fg="#2A4365",
             )
             self.btn_save.config(state="disabled")
+            self.btn_copy_errors.config(state="disabled")
             return
 
         if res.is_valid:
@@ -221,67 +391,133 @@ class BilanApp(tk.Tk):
             if existing:
                 self.status_banner.config(
                     text="✅  الملف سليم — تنبيه: يوجد ملف محفوظ مسبقاً لهذه الوحدة وهذا الفصل",
-                    bg="#FEFCBF",
-                    fg="#744210",
+                    bg="#FEFCBF", fg="#744210",
                 )
             else:
                 self.status_banner.config(
                     text="✅  الملف سليم — جميع الدوال وقواعد التحقق صحيحة، يمكنك الحفظ الآن",
-                    bg="#C6F6D5",
-                    fg="#22543D",
+                    bg="#C6F6D5", fg="#22543D",
                 )
             self.btn_save.config(state="normal")
+            self.btn_copy_errors.config(state="disabled")
         else:
-            self.status_banner.config(
-                text=f"❌  الملف خاطئ — تم العثور على {len(res.errors)} خطأ",
-                bg="#FED7D7",
-                fg="#742A2A",
-            )
+            self.status_banner.config(text=f"❌  الملف خاطئ — تم العثور على {len(res.errors)} خطأ", bg="#FED7D7", fg="#742A2A")
             self.btn_save.config(state="disabled")
+            self.btn_copy_errors.config(state="normal")
             for err in res.errors:
                 self.tree.insert("", "end", values=(err.message, err.cell, err.sheet))
 
     def on_save_file(self):
         if not self.selected_file or not self.last_result or not self.last_result.is_valid:
             return
-
         if not os.path.isfile(self.template_path):
-            messagebox.showerror(
-                "خطأ",
-                f"ملف القالب الفارغ غير موجود:\n{self.template_path}\nيرجى تحديده عبر زر 'تغيير القالب الفارغ'.",
-            )
+            messagebox.showerror("خطأ", f"ملف القالب الفارغ غير موجود:\n{self.template_path}")
             return
 
         existing = check_existing_save(self.last_result)
         if existing:
-            confirm = messagebox.askyesno(
+            ok = messagebox.askyesno(
                 "تأكيد الاستبدال",
                 f"يوجد ملف محفوظ مسبقاً لهذه الوحدة ({self.last_result.uds})\n"
                 f"في الفصل ({self.last_result.trimestre}) للسنة ({self.last_result.annee}):\n\n"
-                f"الملف: {os.path.basename(existing['path'])}\n"
-                f"تاريخ الحفظ السابق: {existing['modified_at']}\n\n"
-                "هل تريد استبداله وتحديث المجاميع السنوية ومجاميع EPSP Batna؟",
+                f"تاريخ الحفظ السابق: {existing['modified_at']}\n\nهل تريد استبداله وتحديث المجاميع؟",
             )
-            if not confirm:
+            if not ok:
                 return
 
         try:
             out = save_and_aggregate(self.selected_file, self.template_path, allow_overwrite=True)
-            msg = (
-                "تم حفظ الملف وتحديث جميع المجاميع بنجاح!\n\n"
-                f"1. ملف الفصل للوحدة:\n{out['uds_trim_file']}\n\n"
-                f"2. الملف السنوي للوحدة ANNUEL (يجمع {out['uds_trims_count']} فصل):\n{out['uds_annuel_file']}\n\n"
-                f"3. ملف EPSP Batna للفصل ({out['uds_count_in_trim']} وحدة):\n{out['epsp_trim_file']}\n\n"
-                f"4. ملف EPSP Batna السنوي ANNUEL ({out['uds_count_in_annuel']} وحدة):\n{out['epsp_annuel_file']}"
+            messagebox.showinfo(
+                "تم الحفظ بنجاح",
+                f"تم حفظ الملف وتحديث المجاميع!\n\n"
+                f"• ملف الوحدة: {out['uds_trim_file']}\n"
+                f"• السنوي للوحدة ({out['uds_trims_count']} فصل): {out['uds_annuel_file']}\n"
+                f"• EPSP Batna للفصل ({out['uds_count_in_trim']} وحدة): {out['epsp_trim_file']}\n"
+                f"• EPSP Batna السنوي ({out['uds_count_in_annuel']} وحدة): {out['epsp_annuel_file']}",
             )
-            messagebox.showinfo("تم الحفظ بنجاح", msg)
-            self.status_banner.config(
-                text="✅  تم الحفظ وتحديث المجاميع بنجاح",
-                bg="#C6F6D5",
-                fg="#22543D",
-            )
+            self.status_banner.config(text="✅  تم الحفظ وتحديث المجاميع بنجاح", bg="#C6F6D5", fg="#22543D")
+            self.refresh_dashboard()
         except Exception as e:
             messagebox.showerror("خطأ أثناء الحفظ", str(e))
+
+    def on_batch_select(self):
+        paths = filedialog.askopenfilenames(title="اختر ملفات الإحصائيات", filetypes=[("Excel Files", "*.xlsx")])
+        if not paths:
+            return
+        for item in self.batch_tree.get_children():
+            self.batch_tree.delete(item)
+        self.batch_results = []
+
+        valid_cnt, err_cnt, empty_cnt = 0, 0, 0
+        for p in paths:
+            res = validate_bilan_file(p)
+            self.batch_results.append((p, res))
+            fname = os.path.basename(p)
+            if res.is_empty_file:
+                empty_cnt += 1
+                status, tag = "ℹ️ قالب فارغ", "empty"
+            elif res.is_valid:
+                valid_cnt += 1
+                status, tag = "✅ سليم (جاهز للحفظ)", "ok"
+            else:
+                err_cnt += 1
+                status, tag = f"❌ خاطئ ({len(res.errors)} أخطاء)", "err"
+            self.batch_tree.insert("", "end", values=(status, res.trimestre or "-", res.uds or "-", fname), tags=(tag,))
+
+        self.lbl_batch_summary.config(
+            text=f"الإجمالي: {len(paths)} ملف  |  ✅ سليم: {valid_cnt}  |  ❌ خاطئ: {err_cnt}  |  ℹ️ فارغ: {empty_cnt}"
+        )
+        self.btn_batch_save.config(state="normal" if valid_cnt > 0 else "disabled")
+
+    def on_batch_double_click(self, _event):
+        sel = self.batch_tree.selection()
+        if not sel:
+            return
+        idx = self.batch_tree.index(sel[0])
+        p, res = self.batch_results[idx]
+        if res.is_empty_file:
+            messagebox.showinfo(os.path.basename(p), "هذا الملف هو القالب الفارغ (لا يحتوي على أرقام إحصائية بعد).")
+        elif res.is_valid:
+            messagebox.showinfo(os.path.basename(p), "✅ الملف سليم 100% وجاهز للحفظ.")
+        else:
+            msg = "\n".join(f"• [{e.sheet} | {e.cell}] {e.message}" for e in res.errors[:15])
+            if len(res.errors) > 15:
+                msg += f"\n... و {len(res.errors) - 15} أخطاء أخرى."
+            messagebox.showwarning(f"أخطاء {os.path.basename(p)}", msg)
+
+    def on_batch_save_all(self):
+        valid_items = [(p, r) for p, r in self.batch_results if r.is_valid]
+        if not valid_items:
+            return
+        ok = messagebox.askyesno("تأكيد الحفظ الجماعي", f"هل تريد حفظ {len(valid_items)} ملفاً سليماً وتحديث جميع مجاميع EPSP Batna؟")
+        if not ok:
+            return
+        saved = 0
+        for p, _r in valid_items:
+            save_and_aggregate(p, self.template_path, allow_overwrite=True)
+            saved += 1
+        self.refresh_dashboard()
+        messagebox.showinfo("تم الحفظ الجماعي", f"تم حفظ {saved} ملفاً سليماً وتحديث المجاميع السنوية ومجاميع EPSP Batna بنجاح!")
+
+    def refresh_dashboard(self):
+        years = get_available_years()
+        self.cmb_year["values"] = years
+        if self.year_var.get() not in years and years:
+            self.year_var.set(years[0])
+
+        for item in self.dash_tree.get_children():
+            self.dash_tree.delete(item)
+
+        rows = get_uds_dashboard_status(self.year_var.get())
+        c1 = sum(1 for r in rows if "✅" in r["1ER TRIMESTRE"])
+        c2 = sum(1 for r in rows if "✅" in r["2EME TRIMESTRE"])
+        c3 = sum(1 for r in rows if "✅" in r["3EME TRIMESTRE"])
+        ca = sum(1 for r in rows if "✅" in r["ANNUEL"])
+        self.lbl_dash_stats.config(
+            text=f"السنة {self.year_var.get()}  —  الفصل 1: {c1}/14  |  الفصل 2: {c2}/14  |  الفصل 3: {c3}/14  |  السنوي: {ca}/14"
+        )
+        for r in rows:
+            self.dash_tree.insert("", "end", values=(r["ANNUEL"], r["3EME TRIMESTRE"], r["2EME TRIMESTRE"], r["1ER TRIMESTRE"], r["uds"]))
 
     def on_open_stats_folder(self):
         desktop = os.path.join(os.path.expanduser("~"), "Desktop")

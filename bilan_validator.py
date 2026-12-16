@@ -1,6 +1,6 @@
 # -*- coding: utf-8 -*-
 """
-محرك التحقق الذكي من ملفات إحصائيات UDS وحفظها وتجميعها
+محرك التحقق القوي والشامل من ملفات إحصائيات UDS وحفظها وتجميعها
 يحافظ حرفياً على القالب الفارغ (التصميم، الصيغ، قواعد التحقق x14:dataValidation، الملاحظات)
 """
 
@@ -80,6 +80,10 @@ CROSS_SHEET_RULES = [
 ]
 
 LEVEL_NAMES = ["Préscol", "Prim", "Moyen", "Second"]
+MAX_REASONABLE_CELL_VALUE = 10000
+
+EXPECTED_WS1_ROWS = {19: 'dyslexie', 20: 'autres', 21: 'retard scolaire', 22: 'echec scolaire', 23: 'bégaiement', 24: 'autres', 25: 'phobie', 26: 'anxiété générale', 27: 'autres', 28: 'addictions', 29: 'agressivités', 30: 'autres', 31: "tadah = trouble déficitaire de l'attention avec ou sans hyperactivité", 32: 'retard mental', 33: 'tsa= trouble de spectre autistique', 34: 'autres', 35: 'anorexie', 36: 'boulimie', 37: 'autres', 38: 'enurésie', 39: 'encoprésie', 40: 'autres', 41: 'autres'}
+EXPECTED_WS2_ROWS = {16: 'dyslexie', 17: 'dyscalculie', 18: 'dysgraphie', 19: 'retard scolaire', 20: 'echec scolaire', 21: 'bégaiement', 22: 'trouble du langage', 23: 'trouble de l’articulation de la parole', 24: 'aphasie', 25: 'dysphasie', 26: 'phobie', 27: 'anxiété générale', 28: 'mutisme sélectif', 29: 'separation anxieté', 30: 'anxiété sociale', 31: 'trouble panique', 32: 'agoraphobie', 33: 'addictions', 34: 'agressivités', 35: 'le vol', 36: 'fugues du domicile', 37: 'mensonges répétés', 38: 'vandalisme intentionnel', 39: 'transgression des règles', 40: 'cruauté envers les animaux', 41: 'tdah', 42: 'retard mental', 43: 'tsa', 44: 'tic', 45: 'epilepsie', 46: 'imc', 47: 'anorexie', 48: 'boulimie', 49: 'pica', 50: 'mérycisme', 51: 'enurésie', 52: 'encoprésie', 53: 'schizophrénie', 54: 'bipolaire', 55: 'toc', 56: 'trichotillomanie', 57: 'ptsd', 58: 'dépression'}
 
 
 @dataclass
@@ -105,23 +109,40 @@ def _norm(val) -> str:
     return re.sub(r"\s+", " ", str(val)).strip()
 
 
-def _num(val) -> Tuple[Optional[float], bool]:
+def _int_num(val) -> Tuple[Optional[int], str]:
+    """
+    يتحقق بدقة أن القيمة عدد صحيح غير سالب (>= 0).
+    يرجع: (القيمة الصحيحة، سبب الخطأ أو "" إذا كانت سليمة).
+    """
     if val is None or (isinstance(val, str) and val.strip() == ""):
-        return 0.0, True
-    if isinstance(val, (int, float)) and not isinstance(val, bool):
+        return 0, ""
+    if isinstance(val, bool):
+        return None, f"قيمة منطقية غير صالحة في خانة الأرقام: {val}"
+    if isinstance(val, int):
         if val < 0:
-            return None, False
-        return float(val), True
+            return None, f"لا يمكن إدخال عدد سالب ({val})"
+        return val, ""
+    if isinstance(val, float):
+        if val < 0:
+            return None, f"لا يمكن إدخال عدد سالب ({val})"
+        if not val.is_integer():
+            return None, f"لا يمكن إدخال عدد عشري/فاصلة ({val})؛ يجب أن يكون عدداً صحيحاً"
+        return int(val), ""
     if isinstance(val, str):
-        s = val.strip().replace(",", ".")
+        s = val.strip()
+        if s.startswith("="):
+            return None, f"تم إدخال صيغة غير متوقعة في خلية إدخال الأرقام: {s}"
+        s_dot = s.replace(",", ".")
         try:
-            f = float(s)
+            f = float(s_dot)
             if f < 0:
-                return None, False
-            return f, True
+                return None, f"لا يمكن إدخال عدد سالب ({s})"
+            if not f.is_integer():
+                return None, f"لا يمكن إدخال عدد عشري ({s})؛ يجب أن يكون عدداً صحيحاً"
+            return int(f), ""
         except ValueError:
-            return None, False
-    return None, False
+            return None, f"قيمة نصية غير صالحة في خلية الأرقام: '{s}'"
+    return None, f"قيمة غير صالحة: {val}"
 
 
 def _match_in_list(val: str, valid_list: List[str]) -> Optional[str]:
@@ -142,6 +163,19 @@ def _row_label_ws1(ws1, r: int) -> str:
 
 def _row_label_ws2(ws2, r: int) -> str:
     return _norm(ws2.cell(r, 1).value) or f"صف {r}"
+
+
+def _check_formula_refs(formula: str, expected_refs: List[str]) -> bool:
+    """يتحقق أن الصيغة تحتوي على المراجع الصحيحة للخلايا أو النطاق."""
+    f_up = formula.upper().replace("$", "")
+    if not f_up.startswith("="):
+        return False
+    # إذا كانت صيغة SUM(D19:G19) مثلاً
+    if "SUM" in f_up and len(expected_refs) >= 2:
+        first, last = expected_refs[0].upper(), expected_refs[-1].upper()
+        if f"{first}:{last}" in f_up:
+            return True
+    return all(ref.upper() in f_up for ref in expected_refs)
 
 
 def validate_bilan_file(filepath: str) -> ValidationResult:
@@ -166,46 +200,72 @@ def validate_bilan_file(filepath: str) -> ValidationResult:
     ws1, ws2, ws3 = wb_f[SHEET_TROUBLE], wb_f[SHEET_ORIENTE], wb_f[SHEET_COMM]
     ws1_v, ws2_v, _ = wb_v[SHEET_TROUBLE], wb_v[SHEET_ORIENTE], wb_v[SHEET_COMM]
 
-    # فحص مسبق: هل الملف يحتوي على أي بيانات رقمية أو نصية مدخلة؟
-    total_numeric_entries = 0
+    # فحص مسبق: هل الملف يحتوي على أي بيانات مدخلة؟
+    total_entries = 0
     for r in range(19, 42):
         for c_idx in list(range(4, 8)) + list(range(9, 13)) + list(range(14, 18)):
-            v, ok = _num(ws1.cell(r, c_idx).value)
-            if ok and v > 0:
-                total_numeric_entries += 1
+            v, err_msg = _int_num(ws1.cell(r, c_idx).value)
+            if err_msg or (v is not None and v > 0):
+                total_entries += 1
     for r in range(16, 59):
         for c_idx in list(range(4, 8)) + list(range(9, 13)):
-            v, ok = _num(ws2.cell(r, c_idx).value)
-            if ok and v > 0:
-                total_numeric_entries += 1
+            v, err_msg = _int_num(ws2.cell(r, c_idx).value)
+            if err_msg or (v is not None and v > 0):
+                total_entries += 1
     for r in range(17, 27):
         for c_idx in range(6, 13):
-            v, ok = _num(ws3.cell(r, c_idx).value)
-            if ok and v > 0:
-                total_numeric_entries += 1
+            v, err_msg = _int_num(ws3.cell(r, c_idx).value)
+            if err_msg or (v is not None and v > 0):
+                total_entries += 1
+        # أي نص إضافي في التيمات (غير T1: .. T10 الافتراضية)
+        a_txt = _norm(ws3.cell(r, 1).value)
+        if a_txt and not re.match(r"^T\d+\s*:?$", a_txt):
+            total_entries += 1
 
-    # 1. التحقق من الدوال (Formulas) دائماً حتى في الملف الفارغ
+    # 1. التحقق الصارم من الدوال (Formulas) ومراجعها في الورقتين 1 و 2
     formula_errors: List[ValidationErrorItem] = []
     for r in range(19, 42):
         lbl = _row_label_ws1(ws1, r)
-        for col_letter in ["H", "M", "R", "S"]:
+        expected_map = {
+            "H": [f"D{r}", f"E{r}", f"F{r}", f"G{r}"],
+            "M": [f"I{r}", f"J{r}", f"K{r}", f"L{r}"],
+            "R": [f"N{r}", f"O{r}", f"P{r}", f"Q{r}"],
+            "S": [f"R{r}", f"M{r}", f"H{r}"],
+        }
+        for col_letter, refs in expected_map.items():
             f_val = ws1[f"{col_letter}{r}"].value
             if not (isinstance(f_val, str) and f_val.startswith("=")):
                 formula_errors.append(ValidationErrorItem(
                     SHEET_TROUBLE, f"{col_letter}{r}",
-                    f"الدالة (Function) مفقودة أو تم استبدالها برقم ثابت في الخلية {col_letter}{r} ({lbl})."
+                    f"الدالة (Function) مفقودة أو تم استبدالها برقم ثابت في {col_letter}{r} ({lbl})."
                 ))
+            elif not _check_formula_refs(f_val, refs):
+                formula_errors.append(ValidationErrorItem(
+                    SHEET_TROUBLE, f"{col_letter}{r}",
+                    f"تم تعديل صيغة الدالة بشكل خاطئ في {col_letter}{r} ({lbl}): {f_val}"
+                ))
+
     for r in range(16, 59):
         lbl2 = _row_label_ws2(ws2, r)
-        for col_letter in ["H", "M", "N"]:
+        expected_map2 = {
+            "H": [f"D{r}", f"E{r}", f"F{r}", f"G{r}"],
+            "M": [f"I{r}", f"J{r}", f"K{r}", f"L{r}"],
+            "N": [f"M{r}", f"H{r}"],
+        }
+        for col_letter, refs in expected_map2.items():
             f_val = ws2[f"{col_letter}{r}"].value
             if not (isinstance(f_val, str) and f_val.startswith("=")):
                 formula_errors.append(ValidationErrorItem(
                     SHEET_ORIENTE, f"{col_letter}{r}",
-                    f"الدالة (Function) مفقودة أو تم استبدالها برقم ثابت في الخلية {col_letter}{r} ({lbl2})."
+                    f"الدالة (Function) مفقودة أو تم استبدالها برقم ثابت في {col_letter}{r} ({lbl2})."
+                ))
+            elif not _check_formula_refs(f_val, refs):
+                formula_errors.append(ValidationErrorItem(
+                    SHEET_ORIENTE, f"{col_letter}{r}",
+                    f"تم تعديل صيغة الدالة بشكل خاطئ في {col_letter}{r} ({lbl2}): {f_val}"
                 ))
 
-    # قراءة القيم الوصفية (UDS، السنة، الفصل)
+    # 2. قراءة والتحقق من البيانات التعريفية (UDS، السنة، الفصل)
     uds_values = {}
     trim_values = {}
     annee_values = {}
@@ -241,15 +301,17 @@ def validate_bilan_file(filepath: str) -> ValidationResult:
         a_raw = _norm(ws["B10"].value)
         if not a_raw:
             meta_errors.append(ValidationErrorItem(sname, "B10", "خانة السنة الدراسية (Annee scolaire) فارغة."))
+        elif not re.match(r"^\d{4}\s*[/\-]\s*\d{4}$", a_raw):
+            meta_errors.append(ValidationErrorItem(sname, "B10", f"صيغة السنة الدراسية غير صحيحة ('{a_raw}')؛ مثال صحيح: 2026/2027"))
         else:
-            annee_values[sname] = a_raw
+            annee_values[sname] = re.sub(r"\s+", "", a_raw)
 
     uds_final = uds_values.get(SHEET_TROUBLE) or next(iter(uds_values.values()), "")
     trim_final = trim_values.get(SHEET_TROUBLE) or next(iter(trim_values.values()), "")
     annee_final = annee_values.get(SHEET_TROUBLE) or next(iter(annee_values.values()), "")
 
-    # إذا كان الملف فارغاً تماماً من الأرقام الإحصائية ودواله سليمة -> نتعامل معه بذكاء كقالب فارغ!
-    if total_numeric_entries == 0 and not formula_errors:
+    # إذا كان الملف فارغاً تماماً ودواله سليمة -> يميز كقالب فارغ بدون أخطاء وهمية
+    if total_entries == 0 and not formula_errors:
         return ValidationResult(
             is_valid=False,
             uds=uds_final,
@@ -266,6 +328,8 @@ def validate_bilan_file(filepath: str) -> ValidationResult:
         errors.append(ValidationErrorItem("تطابق الأوراق", "B9", "اسم وحدة الكشف والمتابعة (UDS) غير متطابق بين الأوراق الثلاث."))
     if len(set(trim_values.values())) > 1:
         errors.append(ValidationErrorItem("تطابق الأوراق", "B11", "الفصل المختار (Trimestre) غير متطابق بين الأوراق الثلاث."))
+    if len(set(annee_values.values())) > 1:
+        errors.append(ValidationErrorItem("تطابق الأوراق", "B10", "السنة الدراسية (Annee scolaire) غير متطابقة بين الأوراق الثلاث."))
 
     if _norm(trim_final) == "ANNUEL":
         errors.append(ValidationErrorItem(
@@ -273,7 +337,23 @@ def validate_bilan_file(filepath: str) -> ValidationResult:
             "تم اختيار (ANNUEL) في خانة الفصل؛ ملف ANNUEL يحسبه التطبيق تلقائياً من الفصول الثلاثة ولا يُحفظ يدوياً."
         ))
 
-    # 2. التحقق من الأرقام والمنطق في الورقة الأولى: trouble diagnostique (19..41)
+    # 2b. التحقق الوزاري من عدم تغيير ترتيب الصفوف أو أسماء الاضطرابات (منع إدراج/حذف صفوف)
+    for r, exp_lbl in EXPECTED_WS1_ROWS.items():
+        actual_lbl = _norm(ws1.cell(r, 2).value or ws1.cell(r, 1).value).lower()
+        if actual_lbl != exp_lbl:
+            errors.append(ValidationErrorItem(
+                SHEET_TROUBLE, f"A{r}:B{r}",
+                f"تم تغيير اسم أو ترتيب الاضطراب في الصف {r}: المتوقع '{exp_lbl}' والموجود '{actual_lbl}'."
+            ))
+    for r, exp_lbl in EXPECTED_WS2_ROWS.items():
+        actual_lbl = _norm(ws2.cell(r, 1).value).lower()
+        if actual_lbl != exp_lbl:
+            errors.append(ValidationErrorItem(
+                SHEET_ORIENTE, f"A{r}",
+                f"تم تغيير اسم أو ترتيب الاضطراب في الصف {r}: المتوقع '{exp_lbl}' والموجود '{actual_lbl}'."
+            ))
+
+    # 3. التحقق من الأرقام والمنطق في الورقة الأولى: trouble diagnostique (19..41)
     for r in range(19, 42):
         lbl = _row_label_ws1(ws1, r)
         for col_letter in ["H", "M", "R", "S"]:
@@ -286,26 +366,45 @@ def validate_bilan_file(filepath: str) -> ValidationResult:
 
         for c_idx in list(range(4, 8)) + list(range(9, 13)) + list(range(14, 18)):
             val = ws1.cell(r, c_idx).value
-            _, ok = _num(val)
-            if not ok:
+            _, err_msg = _int_num(val)
+            if err_msg:
                 col_l = get_column_letter(c_idx)
                 errors.append(ValidationErrorItem(
                     SHEET_TROUBLE, f"{col_l}{r}",
-                    f"قيمة غير صالحة (يجب أن تكون عدداً غير سالب) في {col_l}{r} ({lbl}): {val}"
+                    f"({lbl}): {err_msg}"
+                ))
+
+        # التحقق من تطابق القيم المحسوبة المخزنة (H, M, R) مع المجموع الفعلي
+        d_g = [_int_num(ws1.cell(r, c).value)[0] or 0 for c in range(4, 8)]
+        i_l = [_int_num(ws1.cell(r, c).value)[0] or 0 for c in range(9, 13)]
+        n_q = [_int_num(ws1.cell(r, c).value)[0] or 0 for c in range(14, 18)]
+        for col_l, expected_sum in [("H", sum(d_g)), ("M", sum(i_l)), ("R", sum(n_q))]:
+            cached = ws1_v[f"{col_l}{r}"].value
+            if isinstance(cached, (int, float)) and int(round(cached)) != expected_sum:
+                errors.append(ValidationErrorItem(
+                    SHEET_TROUBLE, f"{col_l}{r}",
+                    f"({lbl}): القيمة المحسوبة المخزنة في {col_l}{r} ({cached}) لا تطابق المجموع الفعلي ({expected_sum})؛ افتح الملف في إكسل واضغط حفظ لإعادة الحساب."
+                ))
+        for c_idx in list(range(4, 8)) + list(range(9, 13)) + list(range(14, 18)):
+            v_chk, e_chk = _int_num(ws1.cell(r, c_idx).value)
+            if not e_chk and v_chk > MAX_REASONABLE_CELL_VALUE:
+                errors.append(ValidationErrorItem(
+                    SHEET_TROUBLE, f"{get_column_letter(c_idx)}{r}",
+                    f"({lbl}): قيمة ضخمة غير منطقية ({v_chk})؛ يرجى التحقق من عدم وجود خطأ مطبعي."
                 ))
 
         for idx, level in enumerate(LEVEL_NAMES):
-            vd, okd = _num(ws1.cell(r, 4 + idx).value)
-            vi, oki = _num(ws1.cell(r, 9 + idx).value)
-            vn, okn = _num(ws1.cell(r, 14 + idx).value)
-            if okd and oki and okn and vn > (vd + vi):
+            vd, ed = _int_num(ws1.cell(r, 4 + idx).value)
+            vi, ei = _int_num(ws1.cell(r, 9 + idx).value)
+            vn, en = _int_num(ws1.cell(r, 14 + idx).value)
+            if not ed and not ei and not en and vn > (vd + vi):
                 col_n = get_column_letter(14 + idx)
                 errors.append(ValidationErrorItem(
                     SHEET_TROUBLE, f"{col_n}{r}",
-                    f"[{level}] Elèves pris en charge ({int(vn)}) أكبر من مجموع التلاميذ الجدد والقدامى ({int(vd + vi)}) في ({lbl})."
+                    f"[{level}] ({lbl}): Elèves pris en charge ({vn}) أكبر من مجموع التلاميذ الجدد والقدامى ({vd + vi})."
                 ))
 
-    # 3. التحقق من الأرقام والتخصصات في الورقة الثانية: Elève oriente (16..58)
+    # 4. التحقق من الأرقام والتخصصات في الورقة الثانية: Elève oriente (16..58)
     for r in range(16, 59):
         lbl2 = _row_label_ws2(ws2, r)
         for col_letter in ["H", "M", "N"]:
@@ -316,33 +415,44 @@ def validate_bilan_file(filepath: str) -> ValidationResult:
                     f"خطأ في نتيجة الدالة في الخلية {col_letter}{r} ({lbl2}): {v_val}"
                 ))
 
+        d_g2 = [_int_num(ws2.cell(r, c).value)[0] or 0 for c in range(4, 8)]
+        i_l2 = [_int_num(ws2.cell(r, c).value)[0] or 0 for c in range(9, 13)]
+        for col_l, expected_sum in [("H", sum(d_g2)), ("M", sum(i_l2))]:
+            cached = ws2_v[f"{col_l}{r}"].value
+            if isinstance(cached, (int, float)) and int(round(cached)) != expected_sum:
+                errors.append(ValidationErrorItem(
+                    SHEET_ORIENTE, f"{col_l}{r}",
+                    f"({lbl2}): القيمة المحسوبة المخزنة في {col_l}{r} ({cached}) لا تطابق المجموع الفعلي ({expected_sum})؛ افتح الملف في إكسل واضغط حفظ لإعادة الحساب."
+                ))
+        for c_idx in list(range(4, 8)) + list(range(9, 13)):
+            v_chk, e_chk = _int_num(ws2.cell(r, c_idx).value)
+            if not e_chk and v_chk > MAX_REASONABLE_CELL_VALUE:
+                errors.append(ValidationErrorItem(
+                    SHEET_ORIENTE, f"{get_column_letter(c_idx)}{r}",
+                    f"({lbl2}): قيمة ضخمة غير منطقية ({v_chk})؛ يرجى التحقق من عدم وجود خطأ مطبعي."
+                ))
+
         row_has_data = False
         for idx, level in enumerate(LEVEL_NAMES):
             col_d = 4 + idx
             col_i = 9 + idx
-            v_d, ok_d = _num(ws2.cell(r, col_d).value)
-            v_i, ok_i = _num(ws2.cell(r, col_i).value)
+            v_d, ed = _int_num(ws2.cell(r, col_d).value)
+            v_i, ei = _int_num(ws2.cell(r, col_i).value)
             col_dl = get_column_letter(col_d)
             col_il = get_column_letter(col_i)
 
-            if not ok_d:
-                errors.append(ValidationErrorItem(
-                    SHEET_ORIENTE, f"{col_dl}{r}",
-                    f"قيمة غير صالحة في {col_dl}{r} ({lbl2}): {ws2.cell(r, col_d).value}"
-                ))
-            if not ok_i:
-                errors.append(ValidationErrorItem(
-                    SHEET_ORIENTE, f"{col_il}{r}",
-                    f"قيمة غير صالحة في {col_il}{r} ({lbl2}): {ws2.cell(r, col_i).value}"
-                ))
+            if ed:
+                errors.append(ValidationErrorItem(SHEET_ORIENTE, f"{col_dl}{r}", f"({lbl2}): {ed}"))
+            if ei:
+                errors.append(ValidationErrorItem(SHEET_ORIENTE, f"{col_il}{r}", f"({lbl2}): {ei}"))
 
-            if ok_d and ok_i:
+            if not ed and not ei:
                 if v_d > 0 or v_i > 0:
                     row_has_data = True
                 if v_i > v_d:
                     errors.append(ValidationErrorItem(
                         SHEET_ORIENTE, f"{col_il}{r}",
-                        f"[{level}] ({lbl2}): Elèves pris en charge ({int(v_i)}) اصغر من او تساوي Elèves oriente ({int(v_d)})"
+                        f"[{level}] ({lbl2}): Elèves pris en charge ({v_i}) اصغر من او تساوي Elèves oriente ({v_d})"
                     ))
 
         spec_val = ws2.cell(r, 2).value
@@ -359,39 +469,62 @@ def validate_bilan_file(filepath: str) -> ValidationResult:
                 f"({lbl2}): اضغط على السهم الموجود على يمين الخانة المختارة و اختر التخصص الطبي المناسب"
             ))
 
-    # 4. التحقق من قواعد الربط بين الورقة الثانية (D..G) والورقة الأولى (N..Q)
+    # 5. التحقق من قواعد الربط بين الورقة الثانية (D..G) والورقة الأولى (N..Q)
     for or_rows, td_row, msg in CROSS_SHEET_RULES:
         for idx, level in enumerate(LEVEL_NAMES):
             or_col = 4 + idx
             td_col = 14 + idx
-            or_sum = 0.0
+            or_sum = 0
             valid_or = True
             for r in or_rows:
-                v, ok = _num(ws2.cell(r, or_col).value)
-                if not ok:
+                v, err_m = _int_num(ws2.cell(r, or_col).value)
+                if err_m:
                     valid_or = False
                 else:
                     or_sum += v
-            td_val, valid_td = _num(ws1.cell(td_row, td_col).value)
-            if valid_or and valid_td and or_sum > td_val:
+            td_val, err_td = _int_num(ws1.cell(td_row, td_col).value)
+            if valid_or and not err_td and or_sum > td_val:
                 rows_lbl = "+".join(f"{get_column_letter(or_col)}{r}" for r in or_rows)
                 td_lbl = f"{get_column_letter(td_col)}{td_row}"
                 errors.append(ValidationErrorItem(
                     SHEET_ORIENTE, rows_lbl,
-                    f"[{level}] {msg} ({rows_lbl}={int(or_sum)} > {SHEET_TROUBLE}!{td_lbl}={int(td_val)})"
+                    f"[{level}] {msg} ({rows_lbl}={or_sum} > {SHEET_TROUBLE}!{td_lbl}={td_val})"
                 ))
 
-    # 5. التحقق من الأرقام في الورقة الثالثة: Communication sociele (F17:L26)
+    # 6. التحقق الشامل من الورقة الثالثة: Communication sociele (17..26)
     for r in range(17, 27):
+        row_num_total = 0
+        row_has_num_err = False
         for c_idx in range(6, 13):
             val = ws3.cell(r, c_idx).value
-            _, ok = _num(val)
-            if not ok:
+            v_num, err_m = _int_num(val)
+            if err_m:
+                row_has_num_err = True
                 col_l = get_column_letter(c_idx)
-                errors.append(ValidationErrorItem(
-                    SHEET_COMM, f"{col_l}{r}",
-                    f"قيمة غير صالحة في {col_l}{r}: {val}"
-                ))
+                errors.append(ValidationErrorItem(SHEET_COMM, f"{col_l}{r}", f"صف {r}: {err_m}"))
+            else:
+                row_num_total += v_num
+
+        theme_txt = _norm(ws3.cell(r, 1).value)
+        theme_filled = bool(theme_txt and not re.match(r"^T\d+\s*:?$", theme_txt))
+        date_val = ws3.cell(r, 2).value
+        pop_val = _norm(ws3.cell(r, 3).value)
+        lieu_val = _norm(ws3.cell(r, 4).value)
+
+        if isinstance(date_val, str) and date_val.strip() in EXCEL_ERRORS:
+            errors.append(ValidationErrorItem(SHEET_COMM, f"B{r}", f"خطأ في خانة التاريخ: {date_val}"))
+
+        if not row_has_num_err and (row_num_total > 0 or theme_filled):
+            if not theme_filled:
+                errors.append(ValidationErrorItem(SHEET_COMM, f"A{r}", f"صف {r} يحتوي على متدخلين دون كتابة موضوع الحملة (Thème)."))
+            if date_val is None or (isinstance(date_val, str) and not date_val.strip()):
+                errors.append(ValidationErrorItem(SHEET_COMM, f"B{r}", f"صف {r}: تاريخ الحملة (Dates des évenements) مفقود."))
+            if not pop_val:
+                errors.append(ValidationErrorItem(SHEET_COMM, f"C{r}", f"صف {r}: الفئة المستهدفة (Population cible) مفقودة."))
+            if not lieu_val:
+                errors.append(ValidationErrorItem(SHEET_COMM, f"D{r}", f"صف {r}: مكان الحملة (Lieu) مفقود."))
+            if row_num_total == 0:
+                errors.append(ValidationErrorItem(SHEET_COMM, f"F{r}:L{r}", f"صف {r}: تم إدخال حملة دون تحديد عدد المتدخلين في الأعمدة F..L."))
 
     return ValidationResult(
         is_valid=(len(errors) == 0),
@@ -546,6 +679,11 @@ def _write_cells_preserving_template(
                     zout.writestr(item, zin.read(item.filename))
 
     shutil.move(tmp_path, output_path)
+    # تدقيق تلقائي بعد الحفظ للتأكد من سلامة XML وقواعد التحقق والصيغ
+    with zipfile.ZipFile(output_path, "r") as zchk:
+        s2_chk = zchk.read("xl/worksheets/sheet2.xml").decode("utf-8", errors="ignore")
+        if "dataValidations" not in s2_chk:
+            raise RuntimeError("فشل التدقيق بعد الحفظ: قواعد التحقق غير موجودة في الملف الناتج.")
 
 
 def _extract_numeric_data(filepath: str) -> Dict[str, Dict[str, float]]:
@@ -555,23 +693,23 @@ def _extract_numeric_data(filepath: str) -> Dict[str, Dict[str, float]]:
     ws1 = wb[SHEET_TROUBLE]
     for r in range(19, 42):
         for c_idx in list(range(4, 8)) + list(range(9, 13)) + list(range(14, 18)):
-            v, ok = _num(ws1.cell(r, c_idx).value)
-            if ok and v > 0:
-                data[SHEET_TROUBLE][f"{get_column_letter(c_idx)}{r}"] = v
+            v, err = _int_num(ws1.cell(r, c_idx).value)
+            if not err and v > 0:
+                data[SHEET_TROUBLE][f"{get_column_letter(c_idx)}{r}"] = float(v)
 
     ws2 = wb[SHEET_ORIENTE]
     for r in range(16, 59):
         for c_idx in list(range(4, 8)) + list(range(9, 13)):
-            v, ok = _num(ws2.cell(r, c_idx).value)
-            if ok and v > 0:
-                data[SHEET_ORIENTE][f"{get_column_letter(c_idx)}{r}"] = v
+            v, err = _int_num(ws2.cell(r, c_idx).value)
+            if not err and v > 0:
+                data[SHEET_ORIENTE][f"{get_column_letter(c_idx)}{r}"] = float(v)
 
     ws3 = wb[SHEET_COMM]
     for r in range(17, 27):
         for c_idx in range(6, 13):
-            v, ok = _num(ws3.cell(r, c_idx).value)
-            if ok and v > 0:
-                data[SHEET_COMM][f"{get_column_letter(c_idx)}{r}"] = v
+            v, err = _int_num(ws3.cell(r, c_idx).value)
+            if not err and v > 0:
+                data[SHEET_COMM][f"{get_column_letter(c_idx)}{r}"] = float(v)
 
     wb.close()
     return data
@@ -704,3 +842,37 @@ def save_and_aggregate(
         "uds_count_in_trim": len(epsp_trim_sources),
         "uds_count_in_annuel": len(epsp_ann_sources),
     }
+
+
+def get_available_years(desktop_dir: Optional[str] = None) -> List[str]:
+    if desktop_dir is None:
+        desktop_dir = os.path.join(os.path.expanduser("~"), "Desktop")
+    base_dir = os.path.join(desktop_dir, "cordinatrice statistics")
+    if not os.path.isdir(base_dir):
+        return ["2026-2027"]
+    years = set()
+    for d in os.listdir(base_dir):
+        dp = os.path.join(base_dir, d)
+        if os.path.isdir(dp):
+            for y in os.listdir(dp):
+                if os.path.isdir(os.path.join(dp, y)):
+                    years.add(y)
+    return sorted(years, reverse=True) if years else ["2026-2027"]
+
+
+def get_uds_dashboard_status(annee: str, desktop_dir: Optional[str] = None) -> List[Dict[str, str]]:
+    """يرجع حالة استلام الفصول الثلاثة والسنوي لكل وحدة من الوحدات الـ 14."""
+    if desktop_dir is None:
+        desktop_dir = os.path.join(os.path.expanduser("~"), "Desktop")
+    base_dir = os.path.join(desktop_dir, "cordinatrice statistics")
+    annee_clean = _sanitize_folder_name(annee)
+    rows = []
+    for uds in VALID_UDS_LIST:
+        uds_clean = _sanitize_folder_name(uds)
+        row = {"uds": uds}
+        for sub in ["1ER TRIMESTRE", "2EME TRIMESTRE", "3EME TRIMESTRE", "ANNUEL"]:
+            folder = os.path.join(base_dir, uds_clean, annee_clean, sub)
+            has_file = bool(_find_first_xlsx_in_dir(folder))
+            row[sub] = "✅ مستلم" if has_file else "⏳ منتظر"
+        rows.append(row)
+    return rows
