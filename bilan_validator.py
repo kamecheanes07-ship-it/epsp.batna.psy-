@@ -166,22 +166,62 @@ def validate_bilan_file(filepath: str) -> ValidationResult:
     ws1, ws2, ws3 = wb_f[SHEET_TROUBLE], wb_f[SHEET_ORIENTE], wb_f[SHEET_COMM]
     ws1_v, ws2_v, _ = wb_v[SHEET_TROUBLE], wb_v[SHEET_ORIENTE], wb_v[SHEET_COMM]
 
-    # 1. التحقق من خانة UDS (B9) وخانة الفصل (B11) وخانة السنة (B10) في الأوراق الثلاث
+    # فحص مسبق: هل الملف يحتوي على أي بيانات رقمية أو نصية مدخلة؟
+    total_numeric_entries = 0
+    for r in range(19, 42):
+        for c_idx in list(range(4, 8)) + list(range(9, 13)) + list(range(14, 18)):
+            v, ok = _num(ws1.cell(r, c_idx).value)
+            if ok and v > 0:
+                total_numeric_entries += 1
+    for r in range(16, 59):
+        for c_idx in list(range(4, 8)) + list(range(9, 13)):
+            v, ok = _num(ws2.cell(r, c_idx).value)
+            if ok and v > 0:
+                total_numeric_entries += 1
+    for r in range(17, 27):
+        for c_idx in range(6, 13):
+            v, ok = _num(ws3.cell(r, c_idx).value)
+            if ok and v > 0:
+                total_numeric_entries += 1
+
+    # 1. التحقق من الدوال (Formulas) دائماً حتى في الملف الفارغ
+    formula_errors: List[ValidationErrorItem] = []
+    for r in range(19, 42):
+        lbl = _row_label_ws1(ws1, r)
+        for col_letter in ["H", "M", "R", "S"]:
+            f_val = ws1[f"{col_letter}{r}"].value
+            if not (isinstance(f_val, str) and f_val.startswith("=")):
+                formula_errors.append(ValidationErrorItem(
+                    SHEET_TROUBLE, f"{col_letter}{r}",
+                    f"الدالة (Function) مفقودة أو تم استبدالها برقم ثابت في الخلية {col_letter}{r} ({lbl})."
+                ))
+    for r in range(16, 59):
+        lbl2 = _row_label_ws2(ws2, r)
+        for col_letter in ["H", "M", "N"]:
+            f_val = ws2[f"{col_letter}{r}"].value
+            if not (isinstance(f_val, str) and f_val.startswith("=")):
+                formula_errors.append(ValidationErrorItem(
+                    SHEET_ORIENTE, f"{col_letter}{r}",
+                    f"الدالة (Function) مفقودة أو تم استبدالها برقم ثابت في الخلية {col_letter}{r} ({lbl2})."
+                ))
+
+    # قراءة القيم الوصفية (UDS، السنة، الفصل)
     uds_values = {}
     trim_values = {}
     annee_values = {}
+    meta_errors: List[ValidationErrorItem] = []
 
     for sname, ws in [(SHEET_TROUBLE, ws1), (SHEET_ORIENTE, ws2), (SHEET_COMM, ws3)]:
         u_raw = _norm(ws["B9"].value)
         if u_raw.upper() == "EPSP BATNA":
-            errors.append(ValidationErrorItem(
+            meta_errors.append(ValidationErrorItem(
                 sname, "B9",
                 "هذا الملف مجمّع باسم (EPSP BATNA) وليس ملف وحدة UDS فردية؛ لا يمكن إدخاله كملف وحدة."
             ))
         else:
             u_match = _match_in_list(u_raw, VALID_UDS_LIST)
             if not u_match:
-                errors.append(ValidationErrorItem(
+                meta_errors.append(ValidationErrorItem(
                     sname, "B9",
                     "قم بالضغط على السهم الموجود على يمين الخانة لاختيار وحدة الكشف و المتابعة التابعين لها"
                 ))
@@ -191,7 +231,7 @@ def validate_bilan_file(filepath: str) -> ValidationResult:
         t_raw = ws["B11"].value
         t_match = _match_in_list(str(t_raw or ""), VALID_TRIMESTRES)
         if not t_match:
-            errors.append(ValidationErrorItem(
+            meta_errors.append(ValidationErrorItem(
                 sname, "B11",
                 "قم بالضغط على السهم الموجود على يمين الخانة لاختيار الفصل المناسب"
             ))
@@ -200,18 +240,32 @@ def validate_bilan_file(filepath: str) -> ValidationResult:
 
         a_raw = _norm(ws["B10"].value)
         if not a_raw:
-            errors.append(ValidationErrorItem(sname, "B10", "خانة السنة الدراسية (Annee scolaire) فارغة."))
+            meta_errors.append(ValidationErrorItem(sname, "B10", "خانة السنة الدراسية (Annee scolaire) فارغة."))
         else:
             annee_values[sname] = a_raw
+
+    uds_final = uds_values.get(SHEET_TROUBLE) or next(iter(uds_values.values()), "")
+    trim_final = trim_values.get(SHEET_TROUBLE) or next(iter(trim_values.values()), "")
+    annee_final = annee_values.get(SHEET_TROUBLE) or next(iter(annee_values.values()), "")
+
+    # إذا كان الملف فارغاً تماماً من الأرقام الإحصائية ودواله سليمة -> نتعامل معه بذكاء كقالب فارغ!
+    if total_numeric_entries == 0 and not formula_errors:
+        return ValidationResult(
+            is_valid=False,
+            uds=uds_final,
+            annee=annee_final,
+            trimestre=trim_final,
+            errors=[],
+            is_empty_file=True,
+        )
+
+    errors.extend(formula_errors)
+    errors.extend(meta_errors)
 
     if len(set(uds_values.values())) > 1:
         errors.append(ValidationErrorItem("تطابق الأوراق", "B9", "اسم وحدة الكشف والمتابعة (UDS) غير متطابق بين الأوراق الثلاث."))
     if len(set(trim_values.values())) > 1:
         errors.append(ValidationErrorItem("تطابق الأوراق", "B11", "الفصل المختار (Trimestre) غير متطابق بين الأوراق الثلاث."))
-
-    uds_final = uds_values.get(SHEET_TROUBLE) or next(iter(uds_values.values()), "")
-    trim_final = trim_values.get(SHEET_TROUBLE) or next(iter(trim_values.values()), "")
-    annee_final = annee_values.get(SHEET_TROUBLE) or next(iter(annee_values.values()), "")
 
     if _norm(trim_final) == "ANNUEL":
         errors.append(ValidationErrorItem(
@@ -219,18 +273,10 @@ def validate_bilan_file(filepath: str) -> ValidationResult:
             "تم اختيار (ANNUEL) في خانة الفصل؛ ملف ANNUEL يحسبه التطبيق تلقائياً من الفصول الثلاثة ولا يُحفظ يدوياً."
         ))
 
-    total_numeric_entries = 0
-
-    # 2. التحقق من الدوال والأرقام والمنطق في الورقة الأولى: trouble diagnostique (19..41)
+    # 2. التحقق من الأرقام والمنطق في الورقة الأولى: trouble diagnostique (19..41)
     for r in range(19, 42):
         lbl = _row_label_ws1(ws1, r)
         for col_letter in ["H", "M", "R", "S"]:
-            f_val = ws1[f"{col_letter}{r}"].value
-            if not (isinstance(f_val, str) and f_val.startswith("=")):
-                errors.append(ValidationErrorItem(
-                    SHEET_TROUBLE, f"{col_letter}{r}",
-                    f"الدالة (Function) مفقودة أو تم استبدالها برقم ثابت في الخلية {col_letter}{r} ({lbl})."
-                ))
             v_val = ws1_v[f"{col_letter}{r}"].value
             if isinstance(v_val, str) and v_val in EXCEL_ERRORS and not (col_letter == "S" and v_val == "#DIV/0!"):
                 errors.append(ValidationErrorItem(
@@ -240,17 +286,14 @@ def validate_bilan_file(filepath: str) -> ValidationResult:
 
         for c_idx in list(range(4, 8)) + list(range(9, 13)) + list(range(14, 18)):
             val = ws1.cell(r, c_idx).value
-            num_val, ok = _num(val)
+            _, ok = _num(val)
             if not ok:
                 col_l = get_column_letter(c_idx)
                 errors.append(ValidationErrorItem(
                     SHEET_TROUBLE, f"{col_l}{r}",
                     f"قيمة غير صالحة (يجب أن تكون عدداً غير سالب) في {col_l}{r} ({lbl}): {val}"
                 ))
-            elif num_val > 0:
-                total_numeric_entries += 1
 
-        # التحقق المنطقي: Pris en charge (N..Q) <= Nouveau (D..G) + Ancien (I..L)
         for idx, level in enumerate(LEVEL_NAMES):
             vd, okd = _num(ws1.cell(r, 4 + idx).value)
             vi, oki = _num(ws1.cell(r, 9 + idx).value)
@@ -262,16 +305,10 @@ def validate_bilan_file(filepath: str) -> ValidationResult:
                     f"[{level}] Elèves pris en charge ({int(vn)}) أكبر من مجموع التلاميذ الجدد والقدامى ({int(vd + vi)}) في ({lbl})."
                 ))
 
-    # 3. التحقق من الدوال والأرقام والتخصصات في الورقة الثانية: Elève oriente (16..58)
+    # 3. التحقق من الأرقام والتخصصات في الورقة الثانية: Elève oriente (16..58)
     for r in range(16, 59):
         lbl2 = _row_label_ws2(ws2, r)
         for col_letter in ["H", "M", "N"]:
-            f_val = ws2[f"{col_letter}{r}"].value
-            if not (isinstance(f_val, str) and f_val.startswith("=")):
-                errors.append(ValidationErrorItem(
-                    SHEET_ORIENTE, f"{col_letter}{r}",
-                    f"الدالة (Function) مفقودة أو تم استبدالها برقم ثابت في الخلية {col_letter}{r} ({lbl2})."
-                ))
             v_val = ws2_v[f"{col_letter}{r}"].value
             if isinstance(v_val, str) and v_val in EXCEL_ERRORS and not (col_letter == "N" and v_val == "#DIV/0!"):
                 errors.append(ValidationErrorItem(
@@ -302,7 +339,6 @@ def validate_bilan_file(filepath: str) -> ValidationResult:
             if ok_d and ok_i:
                 if v_d > 0 or v_i > 0:
                     row_has_data = True
-                    total_numeric_entries += 1
                 if v_i > v_d:
                     errors.append(ValidationErrorItem(
                         SHEET_ORIENTE, f"{col_il}{r}",
@@ -349,23 +385,13 @@ def validate_bilan_file(filepath: str) -> ValidationResult:
     for r in range(17, 27):
         for c_idx in range(6, 13):
             val = ws3.cell(r, c_idx).value
-            v_num, ok = _num(val)
+            _, ok = _num(val)
             if not ok:
                 col_l = get_column_letter(c_idx)
                 errors.append(ValidationErrorItem(
                     SHEET_COMM, f"{col_l}{r}",
                     f"قيمة غير صالحة في {col_l}{r}: {val}"
                 ))
-            elif v_num > 0:
-                total_numeric_entries += 1
-
-    # 6. التحقق الذكي من أن الملف ليس فارغاً تماماً من البيانات
-    is_empty_file = (total_numeric_entries == 0)
-    if is_empty_file:
-        errors.append(ValidationErrorItem(
-            "محتوى الملف", "-",
-            "الملف فارغ تماماً من أي أرقام إحصائية (يبدو أنه القالب الفارغ أو لم يتم ملؤه بعد)."
-        ))
 
     return ValidationResult(
         is_valid=(len(errors) == 0),
@@ -373,7 +399,7 @@ def validate_bilan_file(filepath: str) -> ValidationResult:
         annee=annee_final,
         trimestre=trim_final,
         errors=errors,
-        is_empty_file=is_empty_file,
+        is_empty_file=False,
     )
 
 
@@ -408,7 +434,6 @@ def get_target_paths(res: ValidationResult, desktop_dir: Optional[str] = None) -
 
 
 def check_existing_save(res: ValidationResult, desktop_dir: Optional[str] = None) -> Optional[Dict[str, str]]:
-    """يتحقق هل يوجد ملف محفوظ مسبقاً لنفس الـ UDS والسنة والفصل لمنع الاستبدال العشوائي."""
     paths = get_target_paths(res, desktop_dir)
     trim_dir = os.path.dirname(paths["dest_trim_file"])
     existing = _find_first_xlsx_in_dir(trim_dir)
@@ -596,7 +621,6 @@ def save_and_aggregate(
         os.makedirs(os.path.join(uds_year_dir, sub), exist_ok=True)
         os.makedirs(os.path.join(epsp_year_dir, sub), exist_ok=True)
 
-    # تنظيف أي ملف قديم في مجلد الفصل نفسه عند الموافقة على الاستبدال
     trim_dir = os.path.dirname(dest_trim_file)
     for fn in os.listdir(trim_dir):
         if fn.lower().endswith(".xlsx") and not fn.startswith("~$"):
@@ -608,7 +632,6 @@ def save_and_aggregate(
 
     shutil.copy2(source_filepath, dest_trim_file)
 
-    # 2. تحديث ANNUEL الخاص بالوحدة (جمع 1ER + 2EME + 3EME)
     uds_trims = []
     for t_sub in ["1ER TRIMESTRE", "2EME TRIMESTRE", "3EME TRIMESTRE"]:
         f_t = _find_first_xlsx_in_dir(os.path.join(uds_year_dir, t_sub))
@@ -628,7 +651,6 @@ def save_and_aggregate(
             uds_ann_updates[sname]["B11"] = " ANNUEL "
         _write_cells_preserving_template(template_filepath, uds_annuel_file, uds_ann_updates)
 
-    # 3. تحديث EPSP Batna للفصل الحالي
     all_uds_dirs = [
         d for d in sorted(os.listdir(base_dir))
         if os.path.isdir(os.path.join(base_dir, d)) and d != "EPSP Batna"
@@ -653,7 +675,6 @@ def save_and_aggregate(
             epsp_t_updates[sname]["B11"] = res.trimestre
         _write_cells_preserving_template(template_filepath, epsp_trim_file, epsp_t_updates)
 
-    # 4. تحديث EPSP Batna ANNUEL
     epsp_ann_sources = []
     for ud in all_uds_dirs:
         f_a = _find_first_xlsx_in_dir(os.path.join(base_dir, ud, annee_folder_name, "ANNUEL"))

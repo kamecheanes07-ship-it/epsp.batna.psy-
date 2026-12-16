@@ -137,7 +137,6 @@ class BilanApp(tk.Tk):
         meta_row = tk.Frame(info_frame, bg="white", pady=6)
         meta_row.pack(fill="x")
 
-        # فصل التسمية العربية عن القيمة الإنجليزية لمنع انقلاب النص (BiDi)
         tk.Label(meta_row, text="الوحدة (UDS):", font=("Segoe UI", 10, "bold"), bg="white", fg="#4A5568").pack(side="right")
         self.lbl_uds_val = tk.Label(meta_row, text="-", font=("Segoe UI", 10, "bold"), bg="white", fg="#1A202C")
         self.lbl_uds_val.pack(side="right", padx=(18, 6))
@@ -208,6 +207,15 @@ class BilanApp(tk.Tk):
         self.lbl_year_val.config(text=res.annee or "-")
         self.lbl_trim_val.config(text=res.trimestre or "-")
 
+        if res.is_empty_file:
+            self.status_banner.config(
+                text="ℹ️  هذا هو القالب الفارغ (جميع الدوال سليمة، لكنه غير مملوء بالإحصائيات بعد — لا يُحفظ قبل ملئه)",
+                bg="#BEE3F8",
+                fg="#2A4365",
+            )
+            self.btn_save.config(state="disabled")
+            return
+
         if res.is_valid:
             existing = check_existing_save(res)
             if existing:
@@ -224,11 +232,11 @@ class BilanApp(tk.Tk):
                 )
             self.btn_save.config(state="normal")
         else:
-            if res.is_empty_file and len(res.errors) == 1:
-                banner_txt = "⚠️  الملف فارغ — لا يحتوي على أي أرقام إحصائية"
-            else:
-                banner_txt = f"❌  الملف خاطئ — تم العثور على {len(res.errors)} خطأ"
-            self.status_banner.config(text=banner_txt, bg="#FED7D7", fg="#742A2A")
+            self.status_banner.config(
+                text=f"❌  الملف خاطئ — تم العثور على {len(res.errors)} خطأ",
+                bg="#FED7D7",
+                fg="#742A2A",
+            )
             self.btn_save.config(state="disabled")
             for err in res.errors:
                 self.tree.insert("", "end", values=(err.message, err.cell, err.sheet))
