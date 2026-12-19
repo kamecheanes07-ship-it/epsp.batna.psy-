@@ -18,6 +18,7 @@ from bilan_validator import (
     save_and_aggregate,
     get_available_years,
     get_uds_dashboard_status,
+    rebuild_all_aggregates,
     ValidationResult,
 )
 from psychologie_manager import (
@@ -317,6 +318,19 @@ class BilanApp(tk.Tk):
             command=self.refresh_dashboard,
         ).pack(side="right", padx=8)
 
+        tk.Button(
+            ctrl,
+            text="🔧  إصلاح وإعادة توليد كل ملفات الأرشيف (بدون إعادة إدخال)",
+            font=("Segoe UI", 10, "bold"),
+            bg="#DD6B20",
+            fg="white",
+            relief="flat",
+            padx=14,
+            pady=6,
+            cursor="hand2",
+            command=self.on_rebuild_all_archives,
+        ).pack(side="left", padx=8)
+
         self.lbl_dash_stats = tk.Label(
             self.tab_dash,
             text="",
@@ -532,6 +546,38 @@ class BilanApp(tk.Tk):
         )
         for r in rows:
             self.dash_tree.insert("", "end", values=(r["ANNUEL"], r["3EME TRIMESTRE"], r["2EME TRIMESTRE"], r["1ER TRIMESTRE"], r["uds"]))
+
+
+    def on_rebuild_all_archives(self):
+        if not os.path.isfile(self.template_path):
+            messagebox.showerror("خطأ", f"ملف القالب الفارغ غير موجود:\n{self.template_path}")
+            return
+        ok = messagebox.askyesno(
+            "تأكيد الإصلاح التلقائي للأرشيف",
+            "سيقوم التطبيق بإعادة توليد جميع ملفات (UDS ANNUEL) و (EPSP Batna) "
+            "من الملفات الفصلية المؤرشفة حالياً دون حذف أو إعادة إدخال أي ملف.\n\n"
+            "يرجى التأكد من إغلاق أي ملف إكسل مفتوح ثم اضغط نعم (Yes).",
+        )
+        if not ok:
+            return
+        try:
+            res = rebuild_all_aggregates(self.template_path)
+            self.refresh_dashboard()
+            messagebox.showinfo(
+                "تم الإصلاح بنجاح",
+                f"تمت إعادة توليد الملفات المجمّعة بشكل سليم تماماً!\n\n"
+                f"• السنوات: {res['years']}\n"
+                f"• ملفات UDS ANNUEL المصلحة: {res['uds_annuel']}\n"
+                f"• ملفات EPSP Batna الفصلية المصلحة: {res['epsp_trim']}\n"
+                f"• ملفات EPSP Batna السنوية المصلحة: {res['epsp_annuel']}",
+            )
+        except PermissionError as exc:
+            messagebox.showerror(
+                "ملف مفتوح",
+                f"أغلق جميع ملفات إكسل المفتوحة ثم أعد الضغط على زر الإصلاح.\n\n{exc}",
+            )
+        except Exception as exc:
+            messagebox.showerror("خطأ أثناء الإصلاح", str(exc))
 
     def on_open_stats_folder(self):
         desktop = os.path.join(os.path.expanduser("~"), "Desktop")

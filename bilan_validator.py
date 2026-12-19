@@ -860,7 +860,7 @@ def save_and_aggregate(
 
     all_uds_dirs = [
         d for d in sorted(os.listdir(base_dir))
-        if os.path.isdir(os.path.join(base_dir, d)) and d != "EPSP Batna"
+        if os.path.isdir(os.path.join(base_dir, d)) and d not in ("EPSP Batna", "ACIVITE DE CONSULTATION PSYCHOLOGIQUE")
     ]
 
     epsp_trim_sources = []
@@ -945,3 +945,113 @@ def get_uds_dashboard_status(annee: str, desktop_dir: Optional[str] = None) -> L
             row[sub] = "✅ مستلم" if has_file else "⏳ منتظر"
         rows.append(row)
     return rows
+
+def rebuild_all_aggregates(
+    template_filepath: str,
+    desktop_dir: Optional[str] = None,
+) -> Dict[str, int]:
+    """يعيد توليد كل ملفات ANNUEL و EPSP Batna المجمّعة تلقائياً من الأرشيف الموجود دون لمس أي ملف أصلي."""
+    if desktop_dir is None:
+        desktop_dir = os.path.join(os.path.expanduser("~"), "Desktop")
+    base_dir = os.path.join(desktop_dir, "cordinatrice statistics")
+    if not os.path.isdir(base_dir):
+        return {"uds_annuel": 0, "epsp_trim": 0, "epsp_annuel": 0, "years": 0}
+
+    all_uds_dirs = [
+        d for d in sorted(os.listdir(base_dir))
+        if os.path.isdir(os.path.join(base_dir, d))
+        and d not in ("EPSP Batna", "ACIVITE DE CONSULTATION PSYCHOLOGIQUE")
+    ]
+
+    years_set = set()
+    for ud in all_uds_dirs:
+        ud_path = os.path.join(base_dir, ud)
+        for yr in os.listdir(ud_path):
+            if os.path.isdir(os.path.join(ud_path, yr)) and re.fullmatch(r"20\d{2}-20\d{2}", yr):
+                years_set.add(yr)
+
+    rebuilt_uds_ann = 0
+    rebuilt_epsp_trim = 0
+    rebuilt_epsp_ann = 0
+
+    for yr in sorted(years_set):
+        epsp_year_dir = os.path.join(base_dir, "EPSP Batna", yr)
+        for sub in ["1ER TRIMESTRE", "2EME TRIMESTRE", "3EME TRIMESTRE", "ANNUEL"]:
+            os.makedirs(os.path.join(epsp_year_dir, sub), exist_ok=True)
+
+        # 1) إعادة توليد ANNUEL لكل وحدة من فصولها المؤرشفة
+        for ud in all_uds_dirs:
+            uds_year_dir = os.path.join(base_dir, ud, yr)
+            if not os.path.isdir(uds_year_dir):
+                continue
+            uds_trims = []
+            uds_label = ud
+            for t_sub in ["1ER TRIMESTRE", "2EME TRIMESTRE", "3EME TRIMESTRE"]:
+                f_t = _find_first_xlsx_in_dir(os.path.join(uds_year_dir, t_sub))
+                if f_t:
+                    uds_trims.append(f_t)
+                    try:
+                        wb_m = openpyxl.load_workbook(f_t, data_only=True, read_only=True)
+                        if SHEET_TROUBLE in wb_m.sheetnames:
+                            b9 = wb_m[SHEET_TROUBLE]["B9"].value
+                            if b9:
+                                uds_label = str(b9).strip()
+                        wb_m.close()
+                    except Exception:
+                        pass
+            if uds_trims:
+                os.makedirs(os.path.join(uds_year_dir, "ANNUEL"), exist_ok=True)
+                uds_annuel_file = os.path.join(
+                    uds_year_dir, "ANNUEL", f"BILAN_{ud}_{yr}_ANNUEL.xlsx"
+                )
+                uds_ann_updates = _sum_files(uds_trims)
+                for sname in REQUIRED_SHEETS:
+                    uds_ann_updates[sname]["B9"] = uds_label
+                    uds_ann_updates[sname]["B10"] = yr
+                    uds_ann_updates[sname]["B11"] = " ANNUEL "
+                _write_cells_preserving_template(template_filepath, uds_annuel_file, uds_ann_updates)
+                rebuilt_uds_ann += 1
+
+        # 2) إعادة توليد EPSP Batna لكل فصل (1ER / 2EME / 3EME)
+        for t_sub in ["1ER TRIMESTRE", "2EME TRIMESTRE", "3EME TRIMESTRE"]:
+            epsp_trim_sources = []
+            for ud in all_uds_dirs:
+                f_u = _find_first_xlsx_in_dir(os.path.join(base_dir, ud, yr, t_sub))
+                if f_u:
+                    epsp_trim_sources.append(f_u)
+            if epsp_trim_sources:
+                epsp_trim_file = os.path.join(
+                    epsp_year_dir, t_sub, f"BILAN_EPSP_Batna_{yr}_{t_sub}.xlsx"
+                )
+                epsp_t_updates = _sum_files(epsp_trim_sources)
+                for sname in REQUIRED_SHEETS:
+                    epsp_t_updates[sname]["B9"] = "EPSP BATNA"
+                    epsp_t_updates[sname]["B10"] = yr
+                    epsp_t_updates[sname]["B11"] = f" {t_sub} "
+                _write_cells_preserving_template(template_filepath, epsp_trim_file, epsp_t_updates)
+                rebuilt_epsp_trim += 1
+
+        # 3) إعادة توليد EPSP Batna ANNUEL
+        epsp_ann_sources = []
+        for ud in all_uds_dirs:
+            f_a = _find_first_xlsx_in_dir(os.path.join(base_dir, ud, yr, "ANNUEL"))
+            if f_a:
+                epsp_ann_sources.append(f_a)
+        if epsp_ann_sources:
+            epsp_ann_file = os.path.join(
+                epsp_year_dir, "ANNUEL", f"BILAN_EPSP_Batna_{yr}_ANNUEL.xlsx"
+            )
+            epsp_a_updates = _sum_files(epsp_ann_sources)
+            for sname in REQUIRED_SHEETS:
+                epsp_a_updates[sname]["B9"] = "EPSP BATNA"
+                epsp_a_updates[sname]["B10"] = yr
+                epsp_a_updates[sname]["B11"] = " ANNUEL "
+            _write_cells_preserving_template(template_filepath, epsp_ann_file, epsp_a_updates)
+            rebuilt_epsp_ann += 1
+
+    return {
+        "years": len(years_set),
+        "uds_annuel": rebuilt_uds_ann,
+        "epsp_trim": rebuilt_epsp_trim,
+        "epsp_annuel": rebuilt_epsp_ann,
+    }
