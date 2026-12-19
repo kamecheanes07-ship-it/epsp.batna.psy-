@@ -20,6 +20,15 @@ from bilan_validator import (
     get_uds_dashboard_status,
     ValidationResult,
 )
+from psychologie_manager import (
+    validate_psycho_file,
+    check_existing_psycho_save,
+    save_and_aggregate_psycho,
+    get_base_psycho_dir,
+    get_available_psycho_years,
+    get_psycho_summary_rows,
+    PsychoRecord,
+)
 
 
 def resource_path(relative_path: str) -> str:
@@ -43,10 +52,12 @@ class BilanApp(tk.Tk):
         self.last_result: ValidationResult | None = None
         self.template_path: str = resource_path(DEFAULT_TEMPLATE_NAME)
         self.batch_results: list[tuple[str, ValidationResult]] = []
+        self.psycho_results: list[tuple[str, PsychoRecord]] = []
 
         self._setup_styles()
         self._build_ui()
         self.refresh_dashboard()
+        self.refresh_psycho_summary()
 
     def _setup_styles(self):
         style = ttk.Style(self)
@@ -101,14 +112,17 @@ class BilanApp(tk.Tk):
         self.tab_single = tk.Frame(self.notebook, bg="#F0F4F8")
         self.tab_batch = tk.Frame(self.notebook, bg="#F0F4F8")
         self.tab_dash = tk.Frame(self.notebook, bg="#F0F4F8")
+        self.tab_psycho = tk.Frame(self.notebook, bg="#F0F4F8")
 
         self.notebook.add(self.tab_single, text="  🔍 فحص وحفظ ملف واحد  ")
         self.notebook.add(self.tab_batch, text="  📚 فحص وحفظ عدة ملفات معاً  ")
         self.notebook.add(self.tab_dash, text="  📊 لوحة متابعة الوحدات (14 UDS)  ")
+        self.notebook.add(self.tab_psycho, text="  🧠 الاستشارة النفسية (Psychologie)  ")
 
         self._build_single_tab()
         self._build_batch_tab()
         self._build_dash_tab()
+        self._build_psycho_tab()
 
     # ==================== تبويب 1: ملف واحد ====================
     def _build_single_tab(self):
@@ -522,6 +536,301 @@ class BilanApp(tk.Tk):
     def on_open_stats_folder(self):
         desktop = os.path.join(os.path.expanduser("~"), "Desktop")
         base_dir = os.path.join(desktop, "cordinatrice statistics")
+        os.makedirs(base_dir, exist_ok=True)
+        if sys.platform.startswith("win"):
+            os.startfile(base_dir)
+        elif sys.platform == "darwin":
+            subprocess.Popen(["open", base_dir])
+        else:
+            subprocess.Popen(["xdg-open", base_dir])
+
+
+
+    # ==================== تبويب 4: إحصائيات الاستشارة النفسية ====================
+    def _build_psycho_tab(self):
+        ctrl = tk.Frame(self.tab_psycho, bg="#F0F4F8", pady=10, padx=10)
+        ctrl.pack(fill="x")
+
+        tk.Button(
+            ctrl,
+            text="📂  اختيار ملف/ملفات الاستشارة النفسية",
+            font=("Segoe UI", 11, "bold"),
+            bg="#2B6CB0",
+            fg="white",
+            relief="flat",
+            padx=14,
+            pady=8,
+            cursor="hand2",
+            command=self.on_psycho_select,
+        ).pack(side="right", padx=(6, 0))
+
+        self.btn_psycho_save = tk.Button(
+            ctrl,
+            text="💾  حفظ وتحديث MENSUEL و SEMESTRIEL",
+            font=("Segoe UI", 11, "bold"),
+            bg="#2F855A",
+            fg="white",
+            relief="flat",
+            padx=14,
+            pady=8,
+            cursor="hand2",
+            state="disabled",
+            command=self.on_psycho_save,
+        ).pack(side="right", padx=6)
+
+        tk.Button(
+            ctrl,
+            text="📁  فتح مجلد Psychologie",
+            font=("Segoe UI", 10, "bold"),
+            bg="#4A5568",
+            fg="white",
+            relief="flat",
+            padx=12,
+            pady=8,
+            cursor="hand2",
+            command=self.on_open_psycho_folder,
+        ).pack(side="left", padx=4)
+
+        self.lbl_psycho_banner = tk.Label(
+            self.tab_psycho,
+            text="اختر ملفاً أو عدة ملفات من نوع (ACIVITE DE CONSULTATION PSYCHOLOGIQUE) للتحقق وحفظها تلقائياً داخل cordinatrice statistics",
+            font=("Segoe UI", 11, "bold"),
+            bg="#E2E8F0",
+            fg="#2D3748",
+            pady=8,
+        )
+        self.lbl_psycho_banner.pack(fill="x", padx=10, pady=(0, 6))
+
+        # جدول الملفات المحددة للفحص
+        check_frame = tk.LabelFrame(
+            self.tab_psycho,
+            text=" الملفات المختارة للتحقق (انقر مرتين على أي ملف لعرض التفاصيل أو الأخطاء) ",
+            font=("Segoe UI", 10, "bold"),
+            bg="#F0F4F8",
+            fg="#2D3748",
+            padx=6,
+            pady=4,
+        )
+        check_frame.pack(fill="both", expand=True, padx=10, pady=(0, 6))
+
+        self.psycho_tree = ttk.Treeview(
+            check_frame,
+            columns=("status", "entretient", "total", "year", "month", "unit", "file"),
+            show="headings",
+            height=6,
+        )
+        self.psycho_tree.heading("file", text="اسم الملف")
+        self.psycho_tree.heading("unit", text="الوحدة (ETABLISEMENT)")
+        self.psycho_tree.heading("month", text="الشهر")
+        self.psycho_tree.heading("year", text="السنة")
+        self.psycho_tree.heading("total", text="TOTAL")
+        self.psycho_tree.heading("entretient", text="ENTRETIENT")
+        self.psycho_tree.heading("status", text="الحالة")
+        self.psycho_tree.column("file", width=180, anchor="e")
+        self.psycho_tree.column("unit", width=220, anchor="e")
+        self.psycho_tree.column("month", width=90, anchor="center")
+        self.psycho_tree.column("year", width=70, anchor="center")
+        self.psycho_tree.column("total", width=75, anchor="center")
+        self.psycho_tree.column("entretient", width=95, anchor="center")
+        self.psycho_tree.column("status", width=190, anchor="center")
+        self.psycho_tree.tag_configure("ok", background="#E6FFFA")
+        self.psycho_tree.tag_configure("err", background="#FFF5F5")
+        self.psycho_tree.tag_configure("dup", background="#FEFCBF")
+        self.psycho_tree.bind("<Double-1>", self.on_psycho_double_click)
+
+        ps_vsb = ttk.Scrollbar(check_frame, orient="vertical", command=self.psycho_tree.yview)
+        self.psycho_tree.configure(yscrollcommand=ps_vsb.set)
+        self.psycho_tree.pack(side="left", fill="both", expand=True)
+        ps_vsb.pack(side="right", fill="y")
+
+        # جدول متابعة الملفات المحفوظة
+        saved_frame = tk.LabelFrame(
+            self.tab_psycho,
+            text=" الملفات المحفوظة في مجلد الاستشارة النفسية ",
+            font=("Segoe UI", 10, "bold"),
+            bg="#F0F4F8",
+            fg="#2D3748",
+            padx=6,
+            pady=4,
+        )
+        saved_frame.pack(fill="both", expand=True, padx=10, pady=(0, 8))
+
+        s_ctrl = tk.Frame(saved_frame, bg="#F0F4F8", pady=4)
+        s_ctrl.pack(fill="x")
+        tk.Label(s_ctrl, text="السنة:", font=("Segoe UI", 10, "bold"), bg="#F0F4F8").pack(side="right", padx=(6, 0))
+        self.psycho_year_var = tk.StringVar(value="2026")
+        self.cmb_psycho_year = ttk.Combobox(
+            s_ctrl,
+            textvariable=self.psycho_year_var,
+            values=get_available_psycho_years(),
+            state="readonly",
+            width=10,
+            font=("Segoe UI", 10),
+        )
+        self.cmb_psycho_year.pack(side="right", padx=6)
+        self.cmb_psycho_year.bind("<<ComboboxSelected>>", lambda _e: self.refresh_psycho_summary())
+
+        tk.Button(
+            s_ctrl,
+            text="🔄 تحديث",
+            font=("Segoe UI", 9, "bold"),
+            bg="#2B6CB0",
+            fg="white",
+            relief="flat",
+            padx=10,
+            pady=4,
+            cursor="hand2",
+            command=self.refresh_psycho_summary,
+        ).pack(side="right", padx=6)
+
+        self.psycho_saved_tree = ttk.Treeview(
+            saved_frame,
+            columns=("orientation", "tests", "relaxation", "entretient", "total", "adulte", "enfant", "unit", "month"),
+            show="headings",
+            height=6,
+        )
+        self.psycho_saved_tree.heading("month", text="الشهر")
+        self.psycho_saved_tree.heading("unit", text="الوحدة")
+        self.psycho_saved_tree.heading("enfant", text="ENFANT")
+        self.psycho_saved_tree.heading("adulte", text="ADULTE")
+        self.psycho_saved_tree.heading("total", text="TOTAL")
+        self.psycho_saved_tree.heading("entretient", text="ENTRETIENT")
+        self.psycho_saved_tree.heading("relaxation", text="RELAX.")
+        self.psycho_saved_tree.heading("tests", text="TESTS")
+        self.psycho_saved_tree.heading("orientation", text="ORIENT.")
+        self.psycho_saved_tree.column("month", width=95, anchor="center")
+        self.psycho_saved_tree.column("unit", width=250, anchor="e")
+        for col_k in ("enfant", "adulte", "total", "entretient", "relaxation", "tests", "orientation"):
+            self.psycho_saved_tree.column(col_k, width=82, anchor="center")
+
+        sv_vsb = ttk.Scrollbar(saved_frame, orient="vertical", command=self.psycho_saved_tree.yview)
+        self.psycho_saved_tree.configure(yscrollcommand=sv_vsb.set)
+        self.psycho_saved_tree.pack(side="left", fill="both", expand=True)
+        sv_vsb.pack(side="right", fill="y")
+
+    def on_psycho_select(self):
+        paths = filedialog.askopenfilenames(
+            title="اختر ملف أو عدة ملفات للاستشارة النفسية",
+            filetypes=[("Excel Files", "*.xlsx")],
+        )
+        if not paths:
+            return
+        for item in self.psycho_tree.get_children():
+            self.psycho_tree.delete(item)
+        self.psycho_results = []
+
+        valid_cnt, err_cnt, dup_cnt = 0, 0, 0
+        for p in paths:
+            rec = validate_psycho_file(p)
+            self.psycho_results.append((p, rec))
+            fname = os.path.basename(p)
+            if rec.is_valid:
+                existing = check_existing_psycho_save(rec)
+                valid_cnt += 1
+                if existing:
+                    dup_cnt += 1
+                    status, tag = "⚠️ سليم (يوجد ملف سابق)", "dup"
+                else:
+                    status, tag = "✅ سليم وجاهز للحفظ", "ok"
+            else:
+                err_cnt += 1
+                status, tag = f"❌ خاطئ ({len(rec.errors)} خطأ)", "err"
+
+            self.psycho_tree.insert(
+                "",
+                "end",
+                values=(
+                    status,
+                    rec.entretient,
+                    rec.total,
+                    rec.annee or "-",
+                    rec.mois or "-",
+                    rec.etablissement or "-",
+                    fname,
+                ),
+                tags=(tag,),
+            )
+
+        self.lbl_psycho_banner.config(
+            text=f"الإجمالي: {len(paths)}  |  ✅ سليم: {valid_cnt} (مكرر: {dup_cnt})  |  ❌ خاطئ: {err_cnt}",
+            bg="#C6F6D5" if err_cnt == 0 and valid_cnt > 0 else ("#FED7D7" if valid_cnt == 0 else "#FEFCBF"),
+            fg="#1A202C",
+        )
+        self.btn_psycho_save.config(state="normal" if valid_cnt > 0 else "disabled")
+
+    def on_psycho_double_click(self, _event):
+        sel = self.psycho_tree.selection()
+        if not sel:
+            return
+        idx = self.psycho_tree.index(sel[0])
+        p, rec = self.psycho_results[idx]
+        if rec.is_valid:
+            messagebox.showinfo(
+                os.path.basename(p),
+                f"✅ الملف سليم 100%\n\n"
+                f"الوحدة: {rec.etablissement}\n"
+                f"الشهر: {rec.mois} | السنة: {rec.annee}\n"
+                f"ENFANT: {rec.enfant} | ADULTE: {rec.adulte} | TOTAL: {rec.total}\n"
+                f"ENTRETIENT CLINIQUE: {rec.entretient}",
+            )
+        else:
+            msg = "\n".join(f"• [{e.cell}] {e.message}" for e in rec.errors)
+            messagebox.showwarning(f"أخطاء {os.path.basename(p)}", msg)
+
+    def on_psycho_save(self):
+        valid_items = [(p, r) for p, r in self.psycho_results if r.is_valid]
+        if not valid_items:
+            return
+        ok = messagebox.askyesno(
+            "تأكيد الحفظ والتجميع",
+            f"هل تريد حفظ {len(valid_items)} ملفاً سليماً وتحديث ملفات GLOBAL و SEMESTRIEL تلقائياً؟",
+        )
+        if not ok:
+            return
+
+        last_out = None
+        for p, _r in valid_items:
+            last_out = save_and_aggregate_psycho(p)
+
+        if last_out:
+            self.psycho_year_var.set(last_out["annee"])
+        self.refresh_psycho_summary()
+        self.lbl_psycho_banner.config(
+            text=f"✅ تم حفظ {len(valid_items)} ملفاً وتحديث ملفات MENSUEL و GLOBAL و SEMESTRIEL بنجاح",
+            bg="#C6F6D5",
+            fg="#22543D",
+        )
+        messagebox.showinfo(
+            "تم الحفظ بنجاح",
+            f"تم حفظ {len(valid_items)} ملفاً وتحديث جميع المجاميع تلقائياً داخل:\n{get_base_psycho_dir()}",
+        )
+
+    def refresh_psycho_summary(self):
+        years = get_available_psycho_years()
+        self.cmb_psycho_year["values"] = years
+        if self.psycho_year_var.get() not in years and years:
+            self.psycho_year_var.set(years[0])
+        for item in self.psycho_saved_tree.get_children():
+            self.psycho_saved_tree.delete(item)
+        for row in get_psycho_summary_rows(self.psycho_year_var.get()):
+            self.psycho_saved_tree.insert(
+                "",
+                "end",
+                values=(
+                    row["orientation"],
+                    row["tests"],
+                    row["relaxation"],
+                    row["entretient"],
+                    row["total"],
+                    row["adulte"],
+                    row["enfant"],
+                    row["unit"],
+                    row["mois"],
+                ),
+            )
+
+    def on_open_psycho_folder(self):
+        base_dir = get_base_psycho_dir()
         os.makedirs(base_dir, exist_ok=True)
         if sys.platform.startswith("win"):
             os.startfile(base_dir)

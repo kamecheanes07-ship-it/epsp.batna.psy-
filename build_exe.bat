@@ -20,6 +20,7 @@ echo [2/3] تحويل التطبيق إلى ملف EXE واحد مستقل...
 pyinstaller --noconfirm --onefile --windowed ^
   --name "Bilan_UDS_App" ^
   --add-data "BILAN uds 2026-2027 nouveau .xlsx;." ^
+  --hidden-import psychologie_manager ^
   app_gui.py
 
 echo.
