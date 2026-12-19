@@ -576,6 +576,48 @@ def check_existing_save(res: ValidationResult, desktop_dir: Optional[str] = None
     return None
 
 
+def _col_letters_to_index(col_letters: str) -> int:
+    idx = 0
+    for ch in col_letters:
+        idx = idx * 26 + (ord(ch.upper()) - ord("A") + 1)
+    return idx
+
+
+def _preserve_root_namespaces(original_xml: bytes, serialized_xml: bytes) -> bytes:
+    """Re-adds any xmlns:* declarations from the original root tag dropped by ElementTree (fixes mc:Ignorable errors in Excel)."""
+    orig_text = original_xml.decode("utf-8", errors="ignore")
+    ser_text = serialized_xml.decode("utf-8", errors="ignore")
+
+    m_orig = re.search(r"<worksheet\b[^>]*>", orig_text)
+    m_ser = re.search(r"<worksheet\b[^>]*>", ser_text)
+    if not m_orig or not m_ser:
+        return serialized_xml
+
+    orig_tag = m_orig.group(0)
+    ser_tag = m_ser.group(0)
+
+    orig_ns = re.findall(r'(xmlns(?::[A-Za-z0-9_.-]+)?="[^"]*")', orig_tag)
+    missing_ns = []
+    for decl in orig_ns:
+        prefix = decl.split("=", 1)[0]
+        if not re.search(rf"\b{re.escape(prefix)}=", ser_tag):
+            missing_ns.append(decl)
+
+    if missing_ns:
+        insert_str = " " + " ".join(missing_ns)
+        new_ser_tag = ser_tag[:-1] + insert_str + ">"
+        ser_text = ser_text[:m_ser.start()] + new_ser_tag + ser_text[m_ser.end():]
+
+    if ser_text.startswith("<?xml"):
+        ser_text = re.sub(
+            r"<\?xml[^?]*\?>",
+            '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>',
+            ser_text,
+            count=1,
+        )
+    return ser_text.encode("utf-8")
+
+
 def _write_cells_preserving_template(
     template_path: str,
     output_path: str,
@@ -629,10 +671,21 @@ def _write_cells_preserving_template(
                 m = re.match(r"^([A-Z]+)(\d+)$", coord)
                 if not m:
                     continue
-                row_num = int(m.group(2))
+                col_letters, row_num_str = m.group(1), m.group(2)
+                row_num = int(row_num_str)
+                target_col_idx = _col_letters_to_index(col_letters)
+
                 row_el = row_map.get(row_num)
                 if row_el is None:
-                    row_el = ET.SubElement(sheet_data, f"{{{NS_MAIN}}}row", {"r": str(row_num)})
+                    row_el = ET.Element(f"{{{NS_MAIN}}}row", {"r": str(row_num)})
+                    inserted_row = False
+                    for pos, existing_row in enumerate(list(sheet_data)):
+                        if int(existing_row.get("r", "0")) > row_num:
+                            sheet_data.insert(pos, row_el)
+                            inserted_row = True
+                            break
+                    if not inserted_row:
+                        sheet_data.append(row_el)
                     row_map[row_num] = row_el
 
                 cell_el = None
@@ -641,7 +694,16 @@ def _write_cells_preserving_template(
                         cell_el = c
                         break
                 if cell_el is None:
-                    cell_el = ET.SubElement(row_el, f"{{{NS_MAIN}}}c", {"r": coord})
+                    cell_el = ET.Element(f"{{{NS_MAIN}}}c", {"r": coord})
+                    inserted_cell = False
+                    for pos, existing_c in enumerate(list(row_el)):
+                        mc = re.match(r"^([A-Z]+)\d+$", existing_c.get("r", ""))
+                        if mc and _col_letters_to_index(mc.group(1)) > target_col_idx:
+                            row_el.insert(pos, cell_el)
+                            inserted_cell = True
+                            break
+                    if not inserted_cell:
+                        row_el.append(cell_el)
 
                 if cell_el.find(f"{{{NS_MAIN}}}f") is not None:
                     continue
@@ -665,9 +727,17 @@ def _write_cells_preserving_template(
                         v_el = ET.SubElement(cell_el, f"{{{NS_MAIN}}}v")
                     v_el.text = str(ss_idx)
 
-            modified_sheets[xml_path] = ET.tostring(root, encoding="utf-8", xml_declaration=True)
+            ser_bytes = ET.tostring(root, encoding="utf-8", xml_declaration=True)
+            modified_sheets[xml_path] = _preserve_root_namespaces(raw_xml, ser_bytes)
 
         new_ss_bytes = ET.tostring(ss_root, encoding="utf-8", xml_declaration=True)
+        ss_text = re.sub(
+            r"<\?xml[^?]*\?>",
+            '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>',
+            new_ss_bytes.decode("utf-8"),
+            count=1,
+        )
+        new_ss_bytes = ss_text.encode("utf-8")
 
         with zipfile.ZipFile(tmp_path, "w", zipfile.ZIP_DEFLATED) as zout:
             for item in zin.infolist():
@@ -684,7 +754,6 @@ def _write_cells_preserving_template(
         s2_chk = zchk.read("xl/worksheets/sheet2.xml").decode("utf-8", errors="ignore")
         if "dataValidations" not in s2_chk:
             raise RuntimeError("فشل التدقيق بعد الحفظ: قواعد التحقق غير موجودة في الملف الناتج.")
-
 
 def _extract_numeric_data(filepath: str) -> Dict[str, Dict[str, float]]:
     wb = openpyxl.load_workbook(filepath, data_only=False)

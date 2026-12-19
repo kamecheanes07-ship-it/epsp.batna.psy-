@@ -576,7 +576,8 @@ class BilanApp(tk.Tk):
             cursor="hand2",
             state="disabled",
             command=self.on_psycho_save,
-        ).pack(side="right", padx=6)
+        )
+        self.btn_psycho_save.pack(side="right", padx=6)
 
         tk.Button(
             ctrl,
@@ -788,22 +789,30 @@ class BilanApp(tk.Tk):
         if not ok:
             return
 
-        last_out = None
-        for p, _r in valid_items:
-            last_out = save_and_aggregate_psycho(p)
+        try:
+            last_out = None
+            for p, _r in valid_items:
+                last_out = save_and_aggregate_psycho(p)
 
-        if last_out:
-            self.psycho_year_var.set(last_out["annee"])
-        self.refresh_psycho_summary()
-        self.lbl_psycho_banner.config(
-            text=f"✅ تم حفظ {len(valid_items)} ملفاً وتحديث ملفات MENSUEL و GLOBAL و SEMESTRIEL بنجاح",
-            bg="#C6F6D5",
-            fg="#22543D",
-        )
-        messagebox.showinfo(
-            "تم الحفظ بنجاح",
-            f"تم حفظ {len(valid_items)} ملفاً وتحديث جميع المجاميع تلقائياً داخل:\n{get_base_psycho_dir()}",
-        )
+            if last_out:
+                self.psycho_year_var.set(last_out["annee"])
+            self.refresh_psycho_summary()
+            self.lbl_psycho_banner.config(
+                text=f"✅ تم حفظ {len(valid_items)} ملفاً وتحديث ملفات MENSUEL و GLOBAL و SEMESTRIEL بنجاح",
+                bg="#C6F6D5",
+                fg="#22543D",
+            )
+            messagebox.showinfo(
+                "تم الحفظ بنجاح",
+                f"تم حفظ {len(valid_items)} ملفاً وتحديث جميع المجاميع تلقائياً داخل:\n{get_base_psycho_dir()}",
+            )
+        except PermissionError as exc:
+            messagebox.showerror(
+                "الملف مفتوح في Excel",
+                f"تعذّر الحفظ لأن أحد ملفات الإكسل مفتوح حالياً. يرجى إغلاق الملفات المفتوحة ثم المحاولة مجدداً.\n\n{exc}",
+            )
+        except Exception as exc:
+            messagebox.showerror("خطأ أثناء الحفظ", str(exc))
 
     def refresh_psycho_summary(self):
         years = get_available_psycho_years()
