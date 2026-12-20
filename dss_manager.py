@@ -524,8 +524,8 @@ def check_existing_dss_save(res: DssValidationResult, desktop_dir: Optional[str]
         return None
     t_dir = os.path.join(
         get_base_dss_dir(desktop_dir),
-        sanitize_name(res.structure),
         sanitize_name(res.annee),
+        sanitize_name(res.structure),
         res.trimestre,
     )
     existing = _find_first_xlsx(t_dir)
@@ -540,23 +540,42 @@ def save_and_aggregate_dss(
     template_filepath: str,
     desktop_dir: Optional[str] = None,
 ) -> Dict[str, Any]:
+    """
+    الهيكل المطلوب:
+      Desktop\cordinatrice statistics\BILAN DES ACTIVITES DSS\
+        <السنة>\
+          <اسم الوحدة>\
+            1ER TRIMESTRE\
+            2EME TRIMESTRE\
+            3EME TRIMESTRE\
+            4EME TRIMESTRE\
+            ANNUEL\
+          ANNUEL\
+            1ER TRIMESTRE\
+            2EME TRIMESTRE\
+            3EME TRIMESTRE\
+            4EME TRIMESTRE\
+            BILAN_DSS_EPSP_Batna_<السنة>_ANNUEL.xlsx
+    """
     res = validate_dss_file(source_filepath)
     if not res.is_valid:
         raise ValueError("ملف DSS يحتوي على أخطاء ولا يمكن حفظه قبل تصحيحها.")
 
     base_dir = get_base_dss_dir(desktop_dir)
-    unit_safe = sanitize_name(res.structure)
     year_safe = sanitize_name(res.annee)
+    unit_safe = sanitize_name(res.structure)
     trim_safe = res.trimestre
 
-    unit_year_dir = os.path.join(base_dir, unit_safe, year_safe)
-    epsp_year_dir = os.path.join(base_dir, "EPSP Batna", year_safe)
+    year_dir = os.path.join(base_dir, year_safe)
+    unit_dir = os.path.join(year_dir, unit_safe)
+    global_annuel_dir = os.path.join(year_dir, "ANNUEL")
 
     for sub in TRIMESTRES_DSS + ["ANNUEL"]:
-        os.makedirs(os.path.join(unit_year_dir, sub), exist_ok=True)
-        os.makedirs(os.path.join(epsp_year_dir, sub), exist_ok=True)
+        os.makedirs(os.path.join(unit_dir, sub), exist_ok=True)
+    os.makedirs(global_annuel_dir, exist_ok=True)
 
-    trim_dir = os.path.join(unit_year_dir, trim_safe)
+    # حفظ الملف الأصلي داخل <السنة>/<الوحدة>/<الفصل>
+    trim_dir = os.path.join(unit_dir, trim_safe)
     dest_file = os.path.join(trim_dir, f"BILAN_DSS_{unit_safe}_{year_safe}_{trim_safe}.xlsx")
     for fn in os.listdir(trim_dir):
         if fn.lower().endswith(".xlsx") and not fn.startswith("~$"):
@@ -565,43 +584,49 @@ def save_and_aggregate_dss(
                 os.remove(old_fp)
     shutil.copy2(source_filepath, dest_file)
 
-    # 1. إعادة حساب ANNUEL للوحدة (الفصول 1 + 2 + 3 + 4)
+    # 1. إعادة حساب ANNUEL الخاص بالوحدة (مجموع الفصول 1 + 2 + 3 + 4 للوحدة)
     unit_trim_files = []
     for t_sub in TRIMESTRES_DSS:
-        f_t = _find_first_xlsx(os.path.join(unit_year_dir, t_sub))
+        f_t = _find_first_xlsx(os.path.join(unit_dir, t_sub))
         if f_t:
             unit_trim_files.append(f_t)
-    unit_annuel_file = os.path.join(unit_year_dir, "ANNUEL", f"BILAN_DSS_{unit_safe}_{year_safe}_ANNUEL.xlsx")
+    unit_annuel_file = os.path.join(unit_dir, "ANNUEL", f"BILAN_DSS_{unit_safe}_{year_safe}_ANNUEL.xlsx")
     if unit_trim_files:
         u_updates = _sum_dss_files(unit_trim_files)
         _apply_meta_headers(u_updates, res.structure, "ANNUEL", res.annee)
         _write_dss_preserving_template(template_filepath, unit_annuel_file, u_updates)
 
-    # 2. قائمة كل الوحدات الموجودة
+    # 2. قائمة جميع الوحدات الموجودة داخل مجلد السنة
     all_units = [
-        d for d in sorted(os.listdir(base_dir))
-        if os.path.isdir(os.path.join(base_dir, d)) and d != "EPSP Batna"
+        d for d in sorted(os.listdir(year_dir))
+        if os.path.isdir(os.path.join(year_dir, d)) and d.upper() != "ANNUEL"
     ]
 
-    # 3. إعادة حساب EPSP Batna لهذا الفصل
-    epsp_trim_sources = []
-    for ud in all_units:
-        f_u = _find_first_xlsx(os.path.join(base_dir, ud, year_safe, trim_safe))
-        if f_u:
-            epsp_trim_sources.append(f_u)
-    epsp_trim_file = os.path.join(epsp_year_dir, trim_safe, f"BILAN_DSS_EPSP_Batna_{year_safe}_{trim_safe}.xlsx")
-    if epsp_trim_sources:
-        et_updates = _sum_dss_files(epsp_trim_sources)
-        _apply_meta_headers(et_updates, "EPSP BATNA", trim_safe, res.annee)
-        _write_dss_preserving_template(template_filepath, epsp_trim_file, et_updates)
+    # 3. إعادة حساب مجاميع كل فصل على مستوى EPSP Batna داخل <السنة>/ANNUEL/<الفصل>
+    epsp_trim_file = None
+    for t_sub in TRIMESTRES_DSS:
+        sources = []
+        for ud in all_units:
+            f_u = _find_first_xlsx(os.path.join(year_dir, ud, t_sub))
+            if f_u:
+                sources.append(f_u)
+        if sources:
+            t_out_dir = os.path.join(global_annuel_dir, t_sub)
+            os.makedirs(t_out_dir, exist_ok=True)
+            t_out_file = os.path.join(t_out_dir, f"BILAN_DSS_EPSP_Batna_{year_safe}_{t_sub}.xlsx")
+            et_updates = _sum_dss_files(sources)
+            _apply_meta_headers(et_updates, "EPSP BATNA", t_sub, res.annee)
+            _write_dss_preserving_template(template_filepath, t_out_file, et_updates)
+            if t_sub == trim_safe:
+                epsp_trim_file = t_out_file
 
-    # 4. إعادة حساب EPSP Batna ANNUEL
+    # 4. إعادة حساب ملف الانيال الكلي (مجموع كل الفصول لكل الوحدات) مباشرة داخل <السنة>/ANNUEL
     epsp_ann_sources = []
     for ud in all_units:
-        f_a = _find_first_xlsx(os.path.join(base_dir, ud, year_safe, "ANNUEL"))
+        f_a = _find_first_xlsx(os.path.join(year_dir, ud, "ANNUEL"))
         if f_a:
             epsp_ann_sources.append(f_a)
-    epsp_ann_file = os.path.join(epsp_year_dir, "ANNUEL", f"BILAN_DSS_EPSP_Batna_{year_safe}_ANNUEL.xlsx")
+    epsp_ann_file = os.path.join(global_annuel_dir, f"BILAN_DSS_EPSP_Batna_{year_safe}_ANNUEL.xlsx")
     if epsp_ann_sources:
         ea_updates = _sum_dss_files(epsp_ann_sources)
         _apply_meta_headers(ea_updates, "EPSP BATNA", "ANNUEL", res.annee)
@@ -613,7 +638,6 @@ def save_and_aggregate_dss(
         "epsp_trim_file": epsp_trim_file,
         "epsp_annuel_file": epsp_ann_file,
         "unit_trims_count": len(unit_trim_files),
-        "units_in_trim": len(epsp_trim_sources),
         "units_in_annuel": len(epsp_ann_sources),
     }
 
@@ -622,22 +646,18 @@ def get_available_dss_years(desktop_dir: Optional[str] = None) -> List[str]:
     base_dir = get_base_dss_dir(desktop_dir)
     if not os.path.isdir(base_dir):
         return ["2026"]
-    years = set()
-    for d in os.listdir(base_dir):
-        dp = os.path.join(base_dir, d)
-        if not os.path.isdir(dp):
-            continue
-        for y in os.listdir(dp):
-            if os.path.isdir(os.path.join(dp, y)) and re.fullmatch(r"20\d{2}", y):
-                years.add(y)
-    return sorted(years, reverse=True) or ["2026"]
+    years = sorted(
+        [d for d in os.listdir(base_dir) if os.path.isdir(os.path.join(base_dir, d)) and re.fullmatch(r"20\d{2}", d)],
+        reverse=True,
+    )
+    return years or ["2026"]
 
 
 def get_dss_dashboard_rows(annee: str, desktop_dir: Optional[str] = None) -> List[Dict[str, str]]:
-    base_dir = get_base_dss_dir(desktop_dir)
+    year_dir = os.path.join(get_base_dss_dir(desktop_dir), sanitize_name(annee))
     rows: List[Dict[str, str]] = []
     for unit in DSS_UNITS:
-        u_dir = os.path.join(base_dir, sanitize_name(unit), sanitize_name(annee))
+        u_dir = os.path.join(year_dir, sanitize_name(unit))
         row = {"unit": unit}
         for sub in TRIMESTRES_DSS + ["ANNUEL"]:
             has = _find_first_xlsx(os.path.join(u_dir, sub)) is not None
