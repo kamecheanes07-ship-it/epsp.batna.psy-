@@ -184,39 +184,82 @@ def validate_dss_file(filepath: str) -> DssValidationResult:
         wb_f.close()
         return res
 
-    # قراءة البيانات التعريفية من الورقة الأولى
-    ws_add_v = wb_v[SHEET_ADDICTO]
-    ws_add_f = wb_f[SHEET_ADDICTO]
-    raw_struct = ws_add_v["B6"].value if ws_add_v["B6"].value is not None else ws_add_f["B6"].value
-    raw_trim = ws_add_v["F6"].value if ws_add_v["F6"].value is not None else ws_add_f["F6"].value
-    raw_annee = ws_add_v["B7"].value if ws_add_v["B7"].value is not None else ws_add_f["B7"].value
+    # قراءة البيانات التعريفية من جميع الأوراق الأربع (مع اعتماد أي ورقة اختيرت فيها البيانات)
+    meta_map = [
+        (SHEET_ADDICTO, "B6", "F6", "B7"),
+        (SHEET_PSY, "B8", "F8", "B10"),
+        (SHEET_VICTIMES, "B6", "F6", "B8"),
+        (SHEET_SUICIDE, "B5", "F5", "B7"),
+    ]
+    found_structs: List[Tuple[str, str]] = []
+    found_trims: List[Tuple[str, str]] = []
+    found_annees: List[Tuple[str, str]] = []
 
-    struct = str(raw_struct or "").strip()
-    trim = normalize_trimestre(raw_trim)
-    annee = str(raw_annee or "").strip()
-    if annee.endswith(".0"):
-        annee = annee[:-2]
+    for sname, c_st, c_tr, c_an in meta_map:
+        wsv = wb_v[sname]
+        wsf = wb_f[sname]
+        rv_st = wsv[c_st].value if wsv[c_st].value is not None else wsf[c_st].value
+        rv_tr = wsv[c_tr].value if wsv[c_tr].value is not None else wsf[c_tr].value
+        rv_an = wsv[c_an].value if wsv[c_an].value is not None else wsf[c_an].value
 
-    if (not struct or "اختر" in struct) and (not trim) and (not annee or "اختر" in annee):
+        st = str(rv_st or "").strip()
+        if st and "اختر" not in st:
+            found_structs.append((sname, st))
+        tr = normalize_trimestre(rv_tr)
+        if tr:
+            found_trims.append((sname, tr))
+        an = str(rv_an or "").strip()
+        if an.endswith(".0"):
+            an = an[:-2]
+        if an and "اختر" not in an and re.fullmatch(r"20\d{2}", an):
+            found_annees.append((sname, an))
+
+    # فحص ما إذا كان الملف يحتوي على أي أرقام مدخلة قبل اعتباره قالباً فارغاً
+    has_any_number = False
+    for sname in REQUIRED_DSS_SHEETS:
+        wsv = wb_v[sname]
+        wsf = wb_f[sname]
+        for coord in _get_sheet_input_coords(sname):
+            rf = wsf[coord].value
+            if isinstance(rf, str) and rf.strip().startswith("="):
+                continue
+            v = wsv[coord].value if wsv[coord].value is not None else rf
+            n, is_e = _parse_int(v)
+            if not is_e and n > 0:
+                has_any_number = True
+                break
+        if has_any_number:
+            break
+
+    if not found_structs and not found_trims and not found_annees and not has_any_number:
         res.is_empty_template = True
         wb_v.close()
         wb_f.close()
         return res
 
-    if not struct or "اختر" in struct:
-        res.errors.append(DssError(SHEET_ADDICTO, "B6", "لم يتم اختيار اسم الوحدة (structure)."))
+    if not found_structs:
+        res.errors.append(DssError(SHEET_ADDICTO, "B6", "لم يتم اختيار اسم الوحدة (structure) في أي ورقة."))
     else:
-        res.structure = struct
+        uniq_st = sorted({v for _, v in found_structs})
+        res.structure = found_structs[0][1]
+        if len(uniq_st) > 1:
+            res.errors.append(DssError("-", "-", f"تعارض في اسم الوحدة بين الأوراق: {', '.join(uniq_st)}"))
 
-    if not trim:
-        res.errors.append(DssError(SHEET_ADDICTO, "F6", f"الفصل غير صالح أو غير محدد ({raw_trim})."))
+    if not found_trims:
+        res.errors.append(DssError(SHEET_ADDICTO, "F6", "لم يتم اختيار الفصل (trimestre) في أي ورقة."))
     else:
-        res.trimestre = trim
+        uniq_tr = sorted({v for _, v in found_trims})
+        res.trimestre = found_trims[0][1]
+        if len(uniq_tr) > 1:
+            res.errors.append(DssError("-", "-", f"تعارض في الفصل بين الأوراق: {', '.join(uniq_tr)}"))
 
-    if not annee or "اختر" in annee or not re.fullmatch(r"20\d{2}", annee):
-        res.errors.append(DssError(SHEET_ADDICTO, "B7", f"السنة غير صالحة أو غير محددة ({raw_annee})."))
+    if not found_annees:
+        res.errors.append(DssError(SHEET_ADDICTO, "B7", "لم يتم اختيار السنة (Année) في أي ورقة."))
     else:
-        res.annee = annee
+        uniq_an = sorted({v for _, v in found_annees})
+        res.annee = found_annees[0][1]
+        if len(uniq_an) > 1:
+            res.errors.append(DssError("-", "-", f"تعارض في السنة بين الأوراق: {', '.join(uniq_an)}"))
 
     # فحص جميع القيم الرقمية في الأوراق الأربع (أعداد صحيحة ≥ 0)
     for sname in REQUIRED_DSS_SHEETS:

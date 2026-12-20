@@ -55,8 +55,8 @@ class BilanApp(tk.Tk):
     def __init__(self):
         super().__init__()
         self.title("نظام إحصائيات UDS الاحترافي - EPSP Batna")
-        self.geometry("1040x720")
-        self.minsize(900, 620)
+        self.geometry("1160x740")
+        self.minsize(1020, 640)
         self.configure(bg="#F0F4F8")
 
         self.selected_file: str = ""
@@ -78,7 +78,7 @@ class BilanApp(tk.Tk):
         style.theme_use("clam")
         style.configure("Treeview", font=("Segoe UI", 10), rowheight=30)
         style.configure("Treeview.Heading", font=("Segoe UI", 10, "bold"), background="#1A365D", foreground="white")
-        style.configure("TNotebook.Tab", font=("Segoe UI", 11, "bold"), padding=[16, 8])
+        style.configure("TNotebook.Tab", font=("Segoe UI", 10, "bold"), padding=[10, 8])
 
     def _build_ui(self):
         # الشريط العلوي
@@ -128,13 +128,13 @@ class BilanApp(tk.Tk):
         self.tab_dash = tk.Frame(self.notebook, bg="#F0F4F8")
         self.tab_psycho = tk.Frame(self.notebook, bg="#F0F4F8")
 
-        self.notebook.add(self.tab_single, text="  🔍 فحص وحفظ ملف واحد  ")
-        self.notebook.add(self.tab_batch, text="  📚 فحص وحفظ عدة ملفات معاً  ")
-        self.notebook.add(self.tab_dash, text="  📊 لوحة متابعة الوحدات (14 UDS)  ")
+        self.notebook.add(self.tab_single, text=" 🔍 UDS ملف واحد ")
+        self.notebook.add(self.tab_batch, text=" 📚 UDS عدة ملفات ")
+        self.notebook.add(self.tab_dash, text=" 📊 لوحة UDS (14) ")
         self.tab_dss = tk.Frame(self.notebook, bg="#F0F4F8")
 
-        self.notebook.add(self.tab_psycho, text="  🧠 الاستشارة النفسية (Psychologie)  ")
-        self.notebook.add(self.tab_dss, text="  📋 أنشطة DSS (4 فصول)  ")
+        self.notebook.add(self.tab_psycho, text=" 🧠 Psychologie ")
+        self.notebook.add(self.tab_dss, text=" 📋 DSS (4 فصول) ")
 
         self._build_single_tab()
         self._build_batch_tab()
@@ -1135,8 +1135,19 @@ class BilanApp(tk.Tk):
         if not valid_items:
             return
         if not os.path.isfile(self.dss_template_path):
-            messagebox.showerror("خطأ", f"قالب DSS غير موجود:\n{self.dss_template_path}")
-            return
+            # التحقق بجانب ملف الـ EXE أو المجلد الحالي
+            exe_dir = os.path.dirname(sys.executable) if getattr(sys, "frozen", False) else os.path.dirname(os.path.abspath(__file__))
+            alt_tpl = os.path.join(exe_dir, DSS_TEMPLATE_NAME)
+            if os.path.isfile(alt_tpl):
+                self.dss_template_path = alt_tpl
+            else:
+                picked = filedialog.askopenfilename(
+                    title="اختر ملف قالب DSS الفارغ (BILAN_DSS_ACTIVITES_TEMPLATE.xlsx)",
+                    filetypes=[("Excel Files", "*.xlsx")],
+                )
+                if not picked:
+                    return
+                self.dss_template_path = picked
         ok = messagebox.askyesno(
             "تأكيد الحفظ",
             f"هل تريد حفظ {len(valid_items)} ملفاً سليماً وتحديث ملفات ANNUEL و EPSP Batna (4 فصول)؟",
