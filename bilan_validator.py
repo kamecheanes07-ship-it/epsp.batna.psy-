@@ -860,7 +860,7 @@ def save_and_aggregate(
 
     all_uds_dirs = [
         d for d in sorted(os.listdir(base_dir))
-        if os.path.isdir(os.path.join(base_dir, d)) and d not in ("EPSP Batna", "ACIVITE DE CONSULTATION PSYCHOLOGIQUE")
+        if os.path.isdir(os.path.join(base_dir, d)) and d not in ("EPSP Batna", "ACIVITE DE CONSULTATION PSYCHOLOGIQUE", "BILAN DES ACTIVITES DSS")
     ]
 
     epsp_trim_sources = []
@@ -960,7 +960,7 @@ def rebuild_all_aggregates(
     all_uds_dirs = [
         d for d in sorted(os.listdir(base_dir))
         if os.path.isdir(os.path.join(base_dir, d))
-        and d not in ("EPSP Batna", "ACIVITE DE CONSULTATION PSYCHOLOGIQUE")
+        and d not in ("EPSP Batna", "ACIVITE DE CONSULTATION PSYCHOLOGIQUE", "BILAN DES ACTIVITES DSS")
     ]
 
     years_set = set()

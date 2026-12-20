@@ -30,6 +30,16 @@ from psychologie_manager import (
     get_psycho_summary_rows,
     PsychoRecord,
 )
+from dss_manager import (
+    DSS_TEMPLATE_NAME,
+    validate_dss_file,
+    check_existing_dss_save,
+    save_and_aggregate_dss,
+    get_base_dss_dir,
+    get_available_dss_years,
+    get_dss_dashboard_rows,
+    DssValidationResult,
+)
 
 
 def resource_path(relative_path: str) -> str:
@@ -54,11 +64,14 @@ class BilanApp(tk.Tk):
         self.template_path: str = resource_path(DEFAULT_TEMPLATE_NAME)
         self.batch_results: list[tuple[str, ValidationResult]] = []
         self.psycho_results: list[tuple[str, PsychoRecord]] = []
+        self.dss_template_path: str = resource_path(DSS_TEMPLATE_NAME)
+        self.dss_results: list[tuple[str, DssValidationResult]] = []
 
         self._setup_styles()
         self._build_ui()
         self.refresh_dashboard()
         self.refresh_psycho_summary()
+        self.refresh_dss_dashboard()
 
     def _setup_styles(self):
         style = ttk.Style(self)
@@ -118,12 +131,16 @@ class BilanApp(tk.Tk):
         self.notebook.add(self.tab_single, text="  🔍 فحص وحفظ ملف واحد  ")
         self.notebook.add(self.tab_batch, text="  📚 فحص وحفظ عدة ملفات معاً  ")
         self.notebook.add(self.tab_dash, text="  📊 لوحة متابعة الوحدات (14 UDS)  ")
+        self.tab_dss = tk.Frame(self.notebook, bg="#F0F4F8")
+
         self.notebook.add(self.tab_psycho, text="  🧠 الاستشارة النفسية (Psychologie)  ")
+        self.notebook.add(self.tab_dss, text="  📋 أنشطة DSS (4 فصول)  ")
 
         self._build_single_tab()
         self._build_batch_tab()
         self._build_dash_tab()
         self._build_psycho_tab()
+        self._build_dss_tab()
 
     # ==================== تبويب 1: ملف واحد ====================
     def _build_single_tab(self):
@@ -886,6 +903,291 @@ class BilanApp(tk.Tk):
 
     def on_open_psycho_folder(self):
         base_dir = get_base_psycho_dir()
+        os.makedirs(base_dir, exist_ok=True)
+        if sys.platform.startswith("win"):
+            os.startfile(base_dir)
+        elif sys.platform == "darwin":
+            subprocess.Popen(["open", base_dir])
+        else:
+            subprocess.Popen(["xdg-open", base_dir])
+
+
+
+    # ==================== تبويب 5: أنشطة DSS (4 فصول + سنوي) ====================
+    def _build_dss_tab(self):
+        ctrl = tk.Frame(self.tab_dss, bg="#F0F4F8", pady=10, padx=10)
+        ctrl.pack(fill="x")
+
+        tk.Button(
+            ctrl,
+            text="📂  اختيار ملف/ملفات DSS (4 فصول)",
+            font=("Segoe UI", 11, "bold"),
+            bg="#2B6CB0",
+            fg="white",
+            relief="flat",
+            padx=14,
+            pady=8,
+            cursor="hand2",
+            command=self.on_dss_select,
+        ).pack(side="right", padx=(6, 0))
+
+        self.btn_dss_save = tk.Button(
+            ctrl,
+            text="💾  حفظ وتحديث الفصول و ANNUEL و EPSP Batna",
+            font=("Segoe UI", 11, "bold"),
+            bg="#2F855A",
+            fg="white",
+            relief="flat",
+            padx=14,
+            pady=8,
+            cursor="hand2",
+            state="disabled",
+            command=self.on_dss_save,
+        )
+        self.btn_dss_save.pack(side="right", padx=6)
+
+        tk.Button(
+            ctrl,
+            text="📁  فتح مجلد DSS",
+            font=("Segoe UI", 10, "bold"),
+            bg="#4A5568",
+            fg="white",
+            relief="flat",
+            padx=12,
+            pady=8,
+            cursor="hand2",
+            command=self.on_open_dss_folder,
+        ).pack(side="left", padx=4)
+
+        self.lbl_dss_banner = tk.Label(
+            self.tab_dss,
+            text="اختر ملفاً أو عدة ملفات (bilan des activites dss) للتحقق وحفظها مستقلة بأربع فصول وسنوي",
+            font=("Segoe UI", 11, "bold"),
+            bg="#E2E8F0",
+            fg="#2D3748",
+            pady=8,
+        )
+        self.lbl_dss_banner.pack(fill="x", padx=10, pady=(0, 6))
+
+        check_frame = tk.LabelFrame(
+            self.tab_dss,
+            text=" الملفات المختارة للتحقق (انقر مرتين لعرض التفاصيل أو الأخطاء) ",
+            font=("Segoe UI", 10, "bold"),
+            bg="#F0F4F8",
+            fg="#2D3748",
+            padx=6,
+            pady=4,
+        )
+        check_frame.pack(fill="both", expand=True, padx=10, pady=(0, 6))
+
+        self.dss_tree = ttk.Treeview(
+            check_frame,
+            columns=("status", "year", "trim", "unit", "file"),
+            show="headings",
+            height=5,
+        )
+        self.dss_tree.heading("file", text="اسم الملف")
+        self.dss_tree.heading("unit", text="الوحدة (Structure)")
+        self.dss_tree.heading("trim", text="الفصل")
+        self.dss_tree.heading("year", text="السنة")
+        self.dss_tree.heading("status", text="الحالة")
+        self.dss_tree.column("file", width=220, anchor="e")
+        self.dss_tree.column("unit", width=250, anchor="e")
+        self.dss_tree.column("trim", width=130, anchor="center")
+        self.dss_tree.column("year", width=80, anchor="center")
+        self.dss_tree.column("status", width=220, anchor="center")
+        self.dss_tree.tag_configure("ok", background="#E6FFFA")
+        self.dss_tree.tag_configure("err", background="#FFF5F5")
+        self.dss_tree.tag_configure("dup", background="#FEFCBF")
+        self.dss_tree.tag_configure("empty", background="#EBF8FF")
+        self.dss_tree.bind("<Double-1>", self.on_dss_double_click)
+
+        ds_vsb = ttk.Scrollbar(check_frame, orient="vertical", command=self.dss_tree.yview)
+        self.dss_tree.configure(yscrollcommand=ds_vsb.set)
+        self.dss_tree.pack(side="left", fill="both", expand=True)
+        ds_vsb.pack(side="right", fill="y")
+
+        # لوحة متابعة الفصول الأربعة والسنوي للوحدات الـ 13
+        dash_frame = tk.LabelFrame(
+            self.tab_dss,
+            text=" لوحة متابعة وحدات DSS (الفصول 1 - 2 - 3 - 4 - ANNUEL) ",
+            font=("Segoe UI", 10, "bold"),
+            bg="#F0F4F8",
+            fg="#2D3748",
+            padx=6,
+            pady=4,
+        )
+        dash_frame.pack(fill="both", expand=True, padx=10, pady=(0, 8))
+
+        d_ctrl = tk.Frame(dash_frame, bg="#F0F4F8", pady=4)
+        d_ctrl.pack(fill="x")
+        tk.Label(d_ctrl, text="السنة:", font=("Segoe UI", 10, "bold"), bg="#F0F4F8").pack(side="right", padx=(6, 0))
+        self.dss_year_var = tk.StringVar(value="2026")
+        self.cmb_dss_year = ttk.Combobox(
+            d_ctrl,
+            textvariable=self.dss_year_var,
+            values=get_available_dss_years(),
+            state="readonly",
+            width=10,
+            font=("Segoe UI", 10),
+        )
+        self.cmb_dss_year.pack(side="right", padx=6)
+        self.cmb_dss_year.bind("<<ComboboxSelected>>", lambda _e: self.refresh_dss_dashboard())
+
+        tk.Button(
+            d_ctrl,
+            text="🔄 تحديث",
+            font=("Segoe UI", 9, "bold"),
+            bg="#2B6CB0",
+            fg="white",
+            relief="flat",
+            padx=10,
+            pady=4,
+            cursor="hand2",
+            command=self.refresh_dss_dashboard,
+        ).pack(side="right", padx=6)
+
+        self.dss_dash_tree = ttk.Treeview(
+            dash_frame,
+            columns=("ann", "t4", "t3", "t2", "t1", "unit"),
+            show="headings",
+            height=6,
+        )
+        self.dss_dash_tree.heading("unit", text="الوحدة (Structure)")
+        self.dss_dash_tree.heading("t1", text="الفصل 1")
+        self.dss_dash_tree.heading("t2", text="الفصل 2")
+        self.dss_dash_tree.heading("t3", text="الفصل 3")
+        self.dss_dash_tree.heading("t4", text="الفصل 4")
+        self.dss_dash_tree.heading("ann", text="السنوي")
+        self.dss_dash_tree.column("unit", width=300, anchor="e")
+        for ck in ("t1", "t2", "t3", "t4", "ann"):
+            self.dss_dash_tree.column(ck, width=110, anchor="center")
+
+        dd_vsb = ttk.Scrollbar(dash_frame, orient="vertical", command=self.dss_dash_tree.yview)
+        self.dss_dash_tree.configure(yscrollcommand=dd_vsb.set)
+        self.dss_dash_tree.pack(side="left", fill="both", expand=True)
+        dd_vsb.pack(side="right", fill="y")
+
+    def on_dss_select(self):
+        paths = filedialog.askopenfilenames(
+            title="اختر ملف أو عدة ملفات DSS",
+            filetypes=[("Excel Files", "*.xlsx")],
+        )
+        if not paths:
+            return
+        for item in self.dss_tree.get_children():
+            self.dss_tree.delete(item)
+        self.dss_results = []
+
+        valid_cnt, err_cnt, empty_cnt = 0, 0, 0
+        for p in paths:
+            res = validate_dss_file(p)
+            self.dss_results.append((p, res))
+            fname = os.path.basename(p)
+            if res.is_empty_template:
+                empty_cnt += 1
+                status, tag = "ℹ️ قالب فارغ", "empty"
+            elif res.is_valid:
+                valid_cnt += 1
+                if check_existing_dss_save(res):
+                    status, tag = "⚠️ سليم (يوجد ملف سابق)", "dup"
+                else:
+                    status, tag = "✅ سليم وجاهز للحفظ", "ok"
+            else:
+                err_cnt += 1
+                status, tag = f"❌ خاطئ ({len(res.errors)} خطأ)", "err"
+
+            self.dss_tree.insert(
+                "",
+                "end",
+                values=(status, res.annee or "-", res.trimestre or "-", res.structure or "-", fname),
+                tags=(tag,),
+            )
+
+        self.lbl_dss_banner.config(
+            text=f"الإجمالي: {len(paths)}  |  ✅ سليم: {valid_cnt}  |  ❌ خاطئ: {err_cnt}  |  ℹ️ فارغ: {empty_cnt}",
+            bg="#C6F6D5" if err_cnt == 0 and valid_cnt > 0 else ("#FED7D7" if valid_cnt == 0 else "#FEFCBF"),
+            fg="#1A202C",
+        )
+        self.btn_dss_save.config(state="normal" if valid_cnt > 0 else "disabled")
+
+    def on_dss_double_click(self, _event):
+        sel = self.dss_tree.selection()
+        if not sel:
+            return
+        idx = self.dss_tree.index(sel[0])
+        p, res = self.dss_results[idx]
+        if res.is_empty_template:
+            messagebox.showinfo(os.path.basename(p), "هذا الملف هو القالب الفارغ (لم يتم اختيار الوحدة أو الفصل أو السنة).")
+        elif res.is_valid:
+            messagebox.showinfo(
+                os.path.basename(p),
+                f"✅ الملف سليم وجاهز للحفظ\n\nالوحدة: {res.structure}\nالفصل: {res.trimestre}\nالسنة: {res.annee}",
+            )
+        else:
+            msg = "\n".join(f"• [{e.sheet} | {e.cell}] {e.message}" for e in res.errors[:18])
+            if len(res.errors) > 18:
+                msg += f"\n... و {len(res.errors) - 18} أخطاء أخرى."
+            messagebox.showwarning(f"أخطاء {os.path.basename(p)}", msg)
+
+    def on_dss_save(self):
+        valid_items = [(p, r) for p, r in self.dss_results if r.is_valid]
+        if not valid_items:
+            return
+        if not os.path.isfile(self.dss_template_path):
+            messagebox.showerror("خطأ", f"قالب DSS غير موجود:\n{self.dss_template_path}")
+            return
+        ok = messagebox.askyesno(
+            "تأكيد الحفظ",
+            f"هل تريد حفظ {len(valid_items)} ملفاً سليماً وتحديث ملفات ANNUEL و EPSP Batna (4 فصول)؟",
+        )
+        if not ok:
+            return
+        try:
+            last_yr = None
+            for p, r in valid_items:
+                save_and_aggregate_dss(p, self.dss_template_path)
+                last_yr = r.annee
+            if last_yr:
+                self.dss_year_var.set(last_yr)
+            self.refresh_dss_dashboard()
+            self.lbl_dss_banner.config(
+                text=f"✅ تم حفظ {len(valid_items)} ملفاً وتحديث جميع مجاميع DSS بنجاح",
+                bg="#C6F6D5",
+                fg="#22543D",
+            )
+            messagebox.showinfo(
+                "تم الحفظ بنجاح",
+                f"تم حفظ {len(valid_items)} ملفاً وتحديث جميع ملفات الفصول و ANNUEL داخل:\n{get_base_dss_dir()}",
+            )
+        except PermissionError as exc:
+            messagebox.showerror("ملف مفتوح", f"أغلق جميع ملفات إكسل المفتوحة ثم أعد المحاولة.\n\n{exc}")
+        except Exception as exc:
+            messagebox.showerror("خطأ أثناء الحفظ", str(exc))
+
+    def refresh_dss_dashboard(self):
+        years = get_available_dss_years()
+        self.cmb_dss_year["values"] = years
+        if self.dss_year_var.get() not in years and years:
+            self.dss_year_var.set(years[0])
+        for item in self.dss_dash_tree.get_children():
+            self.dss_dash_tree.delete(item)
+        for row in get_dss_dashboard_rows(self.dss_year_var.get()):
+            self.dss_dash_tree.insert(
+                "",
+                "end",
+                values=(
+                    row["ANNUEL"],
+                    row["4EME TRIMESTRE"],
+                    row["3EME TRIMESTRE"],
+                    row["2EME TRIMESTRE"],
+                    row["1ER TRIMESTRE"],
+                    row["unit"],
+                ),
+            )
+
+    def on_open_dss_folder(self):
+        base_dir = get_base_dss_dir()
         os.makedirs(base_dir, exist_ok=True)
         if sys.platform.startswith("win"):
             os.startfile(base_dir)
