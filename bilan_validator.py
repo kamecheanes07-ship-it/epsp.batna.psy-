@@ -566,13 +566,19 @@ def get_target_paths(res: ValidationResult, desktop_dir: Optional[str] = None) -
     }
 
 
-def check_existing_save(res: ValidationResult, desktop_dir: Optional[str] = None) -> Optional[Dict[str, str]]:
+def check_existing_save(res: ValidationResult, desktop_dir: Optional[str] = None) -> Optional[Dict[str, object]]:
     paths = get_target_paths(res, desktop_dir)
     trim_dir = os.path.dirname(paths["dest_trim_file"])
-    existing = _find_first_xlsx_in_dir(trim_dir)
-    if existing and os.path.isfile(existing):
-        mtime = datetime.datetime.fromtimestamp(os.path.getmtime(existing)).strftime("%Y-%m-%d %H:%M")
-        return {"path": existing, "modified_at": mtime}
+    existing_files = _find_all_xlsx_in_dir(trim_dir)
+    if existing_files:
+        latest = max(existing_files, key=os.path.getmtime)
+        mtime = datetime.datetime.fromtimestamp(os.path.getmtime(latest)).strftime("%Y-%m-%d %H:%M")
+        return {
+            "path": latest,
+            "paths": existing_files,
+            "count": len(existing_files),
+            "modified_at": mtime,
+        }
     return None
 
 
@@ -796,20 +802,39 @@ def _sum_files(filepaths: List[str]) -> Dict[str, Dict[str, object]]:
     return totals
 
 
-def _find_first_xlsx_in_dir(folder: str) -> Optional[str]:
+def _find_all_xlsx_in_dir(folder: str) -> List[str]:
     if not os.path.isdir(folder):
-        return None
-    for fn in sorted(os.listdir(folder)):
-        if fn.lower().endswith(".xlsx") and not fn.startswith("~$"):
-            return os.path.join(folder, fn)
-    return None
+        return []
+    return [
+        os.path.join(folder, fn)
+        for fn in sorted(os.listdir(folder))
+        if fn.lower().endswith(".xlsx") and not fn.startswith("~$")
+    ]
+
+
+def _find_first_xlsx_in_dir(folder: str) -> Optional[str]:
+    files = _find_all_xlsx_in_dir(folder)
+    return files[0] if files else None
+
+
+def _next_available_filepath(base_filepath: str) -> str:
+    if not os.path.exists(base_filepath):
+        return base_filepath
+    stem, ext = os.path.splitext(base_filepath)
+    idx = 2
+    while True:
+        candidate = f"{stem}_{idx}{ext}"
+        if not os.path.exists(candidate):
+            return candidate
+        idx += 1
 
 
 def save_and_aggregate(
     source_filepath: str,
     template_filepath: str,
     desktop_dir: Optional[str] = None,
-    allow_overwrite: bool = True
+    allow_overwrite: bool = True,
+    add_alongside: bool = False,
 ) -> Dict[str, object]:
     res = validate_bilan_file(source_filepath)
     if not res.is_valid:
@@ -829,9 +854,11 @@ def save_and_aggregate(
         os.makedirs(os.path.join(epsp_year_dir, sub), exist_ok=True)
 
     trim_dir = os.path.dirname(dest_trim_file)
-    for fn in os.listdir(trim_dir):
-        if fn.lower().endswith(".xlsx") and not fn.startswith("~$"):
-            old_fp = os.path.join(trim_dir, fn)
+    existing_in_trim = _find_all_xlsx_in_dir(trim_dir)
+    if add_alongside and existing_in_trim:
+        dest_trim_file = _next_available_filepath(dest_trim_file)
+    else:
+        for old_fp in existing_in_trim:
             if not allow_overwrite:
                 raise FileExistsError(f"يوجد ملف محفوظ مسبقاً: {old_fp}")
             if os.path.abspath(old_fp) != os.path.abspath(dest_trim_file):
@@ -841,9 +868,7 @@ def save_and_aggregate(
 
     uds_trims = []
     for t_sub in ["1ER TRIMESTRE", "2EME TRIMESTRE", "3EME TRIMESTRE"]:
-        f_t = _find_first_xlsx_in_dir(os.path.join(uds_year_dir, t_sub))
-        if f_t:
-            uds_trims.append(f_t)
+        uds_trims.extend(_find_all_xlsx_in_dir(os.path.join(uds_year_dir, t_sub)))
 
     uds_annuel_file = os.path.join(
         uds_year_dir,
@@ -865,9 +890,7 @@ def save_and_aggregate(
 
     epsp_trim_sources = []
     for ud in all_uds_dirs:
-        f_u = _find_first_xlsx_in_dir(os.path.join(base_dir, ud, annee_folder_name, trim_folder_name))
-        if f_u:
-            epsp_trim_sources.append(f_u)
+        epsp_trim_sources.extend(_find_all_xlsx_in_dir(os.path.join(base_dir, ud, annee_folder_name, trim_folder_name)))
 
     epsp_trim_file = os.path.join(
         epsp_year_dir,
@@ -987,9 +1010,12 @@ def rebuild_all_aggregates(
             uds_trims = []
             uds_label = ud
             for t_sub in ["1ER TRIMESTRE", "2EME TRIMESTRE", "3EME TRIMESTRE"]:
-                f_t = _find_first_xlsx_in_dir(os.path.join(uds_year_dir, t_sub))
-                if f_t:
-                    uds_trims.append(f_t)
+                f_list = _find_all_xlsx_in_dir(os.path.join(uds_year_dir, t_sub))
+                if f_list:
+                    uds_trims.extend(f_list)
+                    f_t = f_list[0]
+                else:
+                    f_t = None
                     try:
                         wb_m = openpyxl.load_workbook(f_t, data_only=True, read_only=True)
                         if SHEET_TROUBLE in wb_m.sheetnames:
@@ -1016,9 +1042,7 @@ def rebuild_all_aggregates(
         for t_sub in ["1ER TRIMESTRE", "2EME TRIMESTRE", "3EME TRIMESTRE"]:
             epsp_trim_sources = []
             for ud in all_uds_dirs:
-                f_u = _find_first_xlsx_in_dir(os.path.join(base_dir, ud, yr, t_sub))
-                if f_u:
-                    epsp_trim_sources.append(f_u)
+                epsp_trim_sources.extend(_find_all_xlsx_in_dir(os.path.join(base_dir, ud, yr, t_sub)))
             if epsp_trim_sources:
                 epsp_trim_file = os.path.join(
                     epsp_year_dir, t_sub, f"BILAN_EPSP_Batna_{yr}_{t_sub}.xlsx"

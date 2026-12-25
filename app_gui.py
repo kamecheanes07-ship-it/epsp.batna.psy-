@@ -459,19 +459,30 @@ class BilanApp(tk.Tk):
             messagebox.showerror("خطأ", f"ملف القالب الفارغ غير موجود:\n{self.template_path}")
             return
 
+        add_alongside = False
         existing = check_existing_save(self.last_result)
         if existing:
-            ok = messagebox.askyesno(
-                "تأكيد الاستبدال",
-                f"يوجد ملف محفوظ مسبقاً لهذه الوحدة ({self.last_result.uds})\n"
-                f"في الفصل ({self.last_result.trimestre}) للسنة ({self.last_result.annee}):\n\n"
-                f"تاريخ الحفظ السابق: {existing['modified_at']}\n\nهل تريد استبداله وتحديث المجاميع؟",
+            ans = messagebox.askyesnocancel(
+                "يوجد ملف لنفس الوحدة والفصل",
+                f"يوجد حالياً ({existing['count']}) ملف محفوظ لهذه الوحدة ({self.last_result.uds})\n"
+                f"في الفصل ({self.last_result.trimestre}) للسنة ({self.last_result.annee}).\n"
+                f"آخر حفظ: {existing['modified_at']}\n\n"
+                "هل تريد إضافة هذا الملف بجانب الملف الموجود؟\n\n"
+                "• نعم (Yes): إضافة الملف بجانب الملف القديم وجمع القيم معاً (طبيب/مختص ثانٍ).\n"
+                "• لا (No): استبدال الملف القديم بهذا الملف الجديد.\n"
+                "• إلغاء (Cancel): إلغاء الحفظ.",
             )
-            if not ok:
+            if ans is None:
                 return
+            add_alongside = bool(ans)
 
         try:
-            out = save_and_aggregate(self.selected_file, self.template_path, allow_overwrite=True)
+            out = save_and_aggregate(
+                self.selected_file,
+                self.template_path,
+                allow_overwrite=True,
+                add_alongside=add_alongside,
+            )
             messagebox.showinfo(
                 "تم الحفظ بنجاح",
                 f"تم حفظ الملف وتحديث المجاميع!\n\n"
@@ -534,12 +545,27 @@ class BilanApp(tk.Tk):
         valid_items = [(p, r) for p, r in self.batch_results if r.is_valid]
         if not valid_items:
             return
-        ok = messagebox.askyesno("تأكيد الحفظ الجماعي", f"هل تريد حفظ {len(valid_items)} ملفاً سليماً وتحديث جميع مجاميع EPSP Batna؟")
-        if not ok:
-            return
+        has_dup = any(check_existing_save(r) is not None for _p, r in valid_items)
+        add_alongside = False
+        if has_dup:
+            ans = messagebox.askyesnocancel(
+                "ملفات لنفس الوحدة والفصل",
+                f"سيتم حفظ {len(valid_items)} ملفاً، وبعضها يخص وحدة وفصلاً لديه ملف محفوظ مسبقاً.\n\n"
+                "هل تريد إضافة الملفات الجديدة بجانب الملفات الموجودة؟\n\n"
+                "• نعم (Yes): إضافة بجانب القديم وجمع القيم معاً.\n"
+                "• لا (No): استبدال القديم بالجديد.\n"
+                "• إلغاء (Cancel): إلغاء الحفظ.",
+            )
+            if ans is None:
+                return
+            add_alongside = bool(ans)
+        else:
+            ok = messagebox.askyesno("تأكيد الحفظ الجماعي", f"هل تريد حفظ {len(valid_items)} ملفاً سليماً وتحديث جميع مجاميع EPSP Batna؟")
+            if not ok:
+                return
         saved = 0
         for p, _r in valid_items:
-            save_and_aggregate(p, self.template_path, allow_overwrite=True)
+            save_and_aggregate(p, self.template_path, allow_overwrite=True, add_alongside=add_alongside)
             saved += 1
         self.refresh_dashboard()
         messagebox.showinfo("تم الحفظ الجماعي", f"تم حفظ {saved} ملفاً سليماً وتحديث المجاميع السنوية ومجاميع EPSP Batna بنجاح!")
