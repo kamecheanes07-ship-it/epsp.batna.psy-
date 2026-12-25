@@ -734,7 +734,8 @@ def _write_cells_preserving_template(
                     v_el.text = str(ss_idx)
 
             ser_bytes = ET.tostring(root, encoding="utf-8", xml_declaration=True)
-            modified_sheets[xml_path] = _preserve_root_namespaces(raw_xml, ser_bytes)
+            ser_bytes = _preserve_root_namespaces(raw_xml, ser_bytes)
+            modified_sheets[xml_path] = _wrap_div_formulas_in_xml(ser_bytes)
 
         new_ss_bytes = ET.tostring(ss_root, encoding="utf-8", xml_declaration=True)
         ss_text = re.sub(
@@ -790,6 +791,151 @@ def _extract_numeric_data(filepath: str) -> Dict[str, Dict[str, float]]:
     return data
 
 
+def _wrap_div_formulas_in_xml(xml_bytes: bytes) -> bytes:
+    text = xml_bytes.decode("utf-8", errors="ignore")
+    def repl(m):
+        attrs = m.group(1) or ""
+        formula = m.group(2).strip()
+        if "/" in formula and "IFERROR(" not in formula.upper():
+            return f"<f{attrs}>IFERROR({formula},0)</f>"
+        return m.group(0)
+    return re.sub(r"<f(\s+[^>]*)?>([^<]+)</f>", repl, text).encode("utf-8")
+
+
+def _normalize_event_date(raw_val: object) -> Tuple[str, str, bool]:
+    """Returns (sort_key, display_text, is_real_date)."""
+    if raw_val is None:
+        return ("", "", False)
+    if isinstance(raw_val, datetime.datetime):
+        d = raw_val.date()
+        return (d.strftime("%Y-%m-%d"), d.strftime("%d/%m/%Y"), True)
+    if isinstance(raw_val, datetime.date):
+        return (raw_val.strftime("%Y-%m-%d"), raw_val.strftime("%d/%m/%Y"), True)
+    s = str(raw_val).strip()
+    if not s:
+        return ("", "", False)
+    # Try common date formats
+    for fmt in ("%d/%m/%Y", "%d-%m-%Y", "%Y-%m-%d", "%Y/%m/%d", "%d.%m.%Y", "%d/%m/%y"):
+        try:
+            d = datetime.datetime.strptime(s[:10], fmt).date()
+            return (d.strftime("%Y-%m-%d"), d.strftime("%d/%m/%Y"), True)
+        except ValueError:
+            pass
+    return (s.lower(), s, False)
+
+
+def _strip_placeholder_theme(val: object) -> str:
+    if val is None:
+        return ""
+    s = str(val).replace("\xa0", " ").strip()
+    # Skip empty placeholder labels like T1 :, T2 :, ..., T10
+    if re.fullmatch(r"T\s*\d+\s*:?", s, flags=re.IGNORECASE):
+        return ""
+    return s
+
+
+def _join_unique(items: List[str], sep: str = " / ") -> str:
+    seen = set()
+    out = []
+    for it in items:
+        s = str(it or "").strip()
+        if not s:
+            continue
+        k = s.lower()
+        if k not in seen:
+            seen.add(k)
+            out.append(s)
+    return sep.join(out)
+
+
+def _aggregate_communication_by_date(filepaths: List[str]) -> Dict[str, object]:
+    """يجمع أحداث الورقة الثالثة (Communication sociele) حسب اليوم في سطر واحد مع جمع المتدخلين F..L."""
+    groups: Dict[Tuple[int, str], Dict[str, object]] = {}
+    nodate_counter = 0
+
+    for fp in filepaths:
+        if not os.path.isfile(fp):
+            continue
+        wb = openpyxl.load_workbook(fp, data_only=True)
+        if SHEET_COMM not in wb.sheetnames:
+            wb.close()
+            continue
+        ws = wb[SHEET_COMM]
+        max_r = max(ws.max_row, 26)
+        for r in range(17, max_r + 1):
+            a_txt = _strip_placeholder_theme(ws.cell(r, 1).value)
+            b_raw = ws.cell(r, 2).value
+            c_txt = str(ws.cell(r, 3).value or "").strip()
+            d_txt = str(ws.cell(r, 4).value or "").strip()
+            e_txt = str(ws.cell(r, 5).value or "").strip()
+
+            nums = {}
+            has_num = False
+            for c_idx in range(6, 13):  # F..L
+                v, err = _int_num(ws.cell(r, c_idx).value)
+                if not err and v > 0:
+                    nums[c_idx] = float(v)
+                    has_num = True
+                else:
+                    nums[c_idx] = 0.0
+
+            if not any([a_txt, b_raw, c_txt, d_txt, e_txt, has_num]):
+                continue
+
+            sort_key, disp_date, is_date = _normalize_event_date(b_raw)
+            if is_date:
+                gkey = (0, sort_key)
+            elif disp_date:
+                gkey = (1, sort_key)
+            else:
+                nodate_counter += 1
+                gkey = (2, f"{nodate_counter:04d}")
+
+            if gkey not in groups:
+                groups[gkey] = {
+                    "date": disp_date,
+                    "themes": [],
+                    "pops": [],
+                    "lieux": [],
+                    "supports": [],
+                    "nums": {c_idx: 0.0 for c_idx in range(6, 13)},
+                }
+
+            g = groups[gkey]
+            if a_txt:
+                g["themes"].append(a_txt)
+            if c_txt:
+                g["pops"].append(c_txt)
+            if d_txt:
+                g["lieux"].append(d_txt)
+            if e_txt:
+                g["supports"].append(e_txt)
+            for c_idx in range(6, 13):
+                g["nums"][c_idx] += nums[c_idx]
+        wb.close()
+
+    # Clear rows 17..26 in template before filling grouped rows
+    comm_updates: Dict[str, object] = {}
+    for r in range(17, 27):
+        for c_idx in range(1, 13):
+            comm_updates[f"{get_column_letter(c_idx)}{r}"] = None
+
+    for offset, gkey in enumerate(sorted(groups.keys())):
+        r = 17 + offset
+        g = groups[gkey]
+        theme_str = _join_unique(g["themes"])
+        comm_updates[f"A{r}"] = theme_str if theme_str else f"T{offset + 1} :"
+        comm_updates[f"B{r}"] = g["date"] if g["date"] else None
+        comm_updates[f"C{r}"] = _join_unique(g["pops"]) or None
+        comm_updates[f"D{r}"] = _join_unique(g["lieux"]) or None
+        comm_updates[f"E{r}"] = _join_unique(g["supports"]) or None
+        for c_idx in range(6, 13):
+            v = g["nums"][c_idx]
+            comm_updates[f"{get_column_letter(c_idx)}{r}"] = int(v) if v > 0 else None
+
+    return comm_updates
+
+
 def _sum_files(filepaths: List[str]) -> Dict[str, Dict[str, object]]:
     totals = {SHEET_TROUBLE: {}, SHEET_ORIENTE: {}, SHEET_COMM: {}}
     for fp in filepaths:
@@ -799,6 +945,7 @@ def _sum_files(filepaths: List[str]) -> Dict[str, Dict[str, object]]:
         for sname, cells in d.items():
             for coord, val in cells.items():
                 totals[sname][coord] = totals[sname].get(coord, 0.0) + val
+    totals[SHEET_COMM] = _aggregate_communication_by_date(filepaths)
     return totals
 
 
