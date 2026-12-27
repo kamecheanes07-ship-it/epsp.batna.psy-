@@ -1,3 +1,4 @@
+import unicodedata
 import pathlib
 # -*- coding: utf-8 -*-
 """
@@ -674,6 +675,50 @@ def _write_cells_preserving_template(
             sheet_data = root.find(f"{{{NS_MAIN}}}sheetData")
             row_map = {int(row_el.get("r")): row_el for row_el in sheet_data.findall(f"{{{NS_MAIN}}}row")}
 
+            # التقاط تنسيق السطر النموذجي الأخير (سطر 26) في ورقة Communication sociele لتطبيقه على أي أسطر إضافية (T11+)
+            comm_template_row_attrs: Dict[str, str] = {}
+            comm_template_col_styles: Dict[str, str] = {}
+            if sname == SHEET_COMM:
+                tpl_row_el = row_map.get(26) or row_map.get(18)
+                if tpl_row_el is not None:
+                    for k, v in tpl_row_el.attrib.items():
+                        if k != "r":
+                            comm_template_row_attrs[k] = v
+                    for tc in tpl_row_el.findall(f"{{{NS_MAIN}}}c"):
+                        mc = re.match(r"^([A-Z]+)\d+$", tc.get("r", ""))
+                        if mc and tc.get("s") is not None:
+                            comm_template_col_styles[mc.group(1)] = tc.get("s")
+
+            def _ensure_styled_comm_row(row_el_target: ET.Element, target_r: int) -> None:
+                if sname != SHEET_COMM or target_r <= 26 or not comm_template_col_styles:
+                    return
+                for k, v in comm_template_row_attrs.items():
+                    row_el_target.attrib.setdefault(k, v)
+                existing_by_col = {}
+                for ec in row_el_target.findall(f"{{{NS_MAIN}}}c"):
+                    mc = re.match(r"^([A-Z]+)\d+$", ec.get("r", ""))
+                    if mc:
+                        existing_by_col[mc.group(1)] = ec
+                for c_idx in range(1, 13):
+                    cl = get_column_letter(c_idx)
+                    st = comm_template_col_styles.get(cl)
+                    if cl in existing_by_col:
+                        if st is not None and existing_by_col[cl].get("s") is None:
+                            existing_by_col[cl].set("s", st)
+                    else:
+                        new_c = ET.Element(f"{{{NS_MAIN}}}c", {"r": f"{cl}{target_r}"})
+                        if st is not None:
+                            new_c.set("s", st)
+                        inserted_c = False
+                        for pos, ec in enumerate(list(row_el_target)):
+                            mc = re.match(r"^([A-Z]+)\d+$", ec.get("r", ""))
+                            if mc and _col_letters_to_index(mc.group(1)) > c_idx:
+                                row_el_target.insert(pos, new_c)
+                                inserted_c = True
+                                break
+                        if not inserted_c:
+                            row_el_target.append(new_c)
+
             for coord, new_val in updates.items():
                 m = re.match(r"^([A-Z]+)(\d+)$", coord)
                 if not m:
@@ -694,6 +739,7 @@ def _write_cells_preserving_template(
                     if not inserted_row:
                         sheet_data.append(row_el)
                     row_map[row_num] = row_el
+                _ensure_styled_comm_row(row_el, row_num)
 
                 cell_el = None
                 for c in row_el.findall(f"{{{NS_MAIN}}}c"):
@@ -733,6 +779,15 @@ def _write_cells_preserving_template(
                     if v_el is None:
                         v_el = ET.SubElement(cell_el, f"{{{NS_MAIN}}}v")
                     v_el.text = str(ss_idx)
+
+            if sname == SHEET_COMM and row_map:
+                max_row_written = max(row_map.keys())
+                dim_el = root.find(f"{{{NS_MAIN}}}dimension")
+                if dim_el is not None:
+                    ref = dim_el.get("ref", "")
+                    md = re.match(r"^([A-Z]+\d+):([A-Z]+)(\d+)$", ref)
+                    if md and max_row_written > int(md.group(3)):
+                        dim_el.set("ref", f"{md.group(1)}:{md.group(2)}{max_row_written}")
 
             ser_bytes = ET.tostring(root, encoding="utf-8", xml_declaration=True)
             ser_bytes = _preserve_root_namespaces(raw_xml, ser_bytes)
@@ -873,6 +928,45 @@ def _extract_source_uds_name(wb: openpyxl.Workbook, fallback_path: str) -> str:
     return ""
 
 
+def _strip_accents_lower(text: str) -> str:
+    nfkd = unicodedata.normalize("NFKD", text or "")
+    no_acc = "".join(ch for ch in nfkd if not unicodedata.combining(ch))
+    return no_acc.lower().strip()
+
+
+_LIEU_PATTERNS = re.compile(
+    r"(?:\bep\s*[:.]|\be\s*\.\s*p\b|\becole\b|\bpri\s+[a-z]|\bprimaire\b"
+    r"|\bc\s*\.?\s*e\s*\.?\s*m\b|\bcm\s+[a-z]|\blycee\b|\blyc\b|\bcollege\b"
+    r"|\buds\b|\binstitut\b|\bannexe\b|\bcentre\b|\bpolyclinique\b|\bcite\b)",
+    flags=re.IGNORECASE,
+)
+
+_POP_PATTERNS = re.compile(
+    r"(?:\beleve[s]?\b|\bparent[s]?\b|\benseignant[s]?\b|\bprofesseur[s]?\b"
+    r"|\bpersonnel\b|\badolescent[s]?\b|\benfant[s]?\b|\bjeune[s]?\b"
+    r"|\bprescol(?:aire)?\b|\bmoyen\b|\bsecondaire\b|\bmoy\b|\bsec\b"
+    r"|\b[1-5]\s*(?:er|ere|em|eme|ap|am|as|p|m|s)\b)",
+    flags=re.IGNORECASE,
+)
+
+
+def _fix_swapped_pop_lieu(c_txt: str, d_txt: str) -> Tuple[str, str]:
+    """يصحّح تلقائياً عكس عمود Population cible (C) مع Lieu (D) إذا كانت C اسماً لمؤسسة و D مستوى دراسي/فئة."""
+    if not c_txt or not d_txt:
+        return c_txt, d_txt
+    cn = _strip_accents_lower(c_txt)
+    dn = _strip_accents_lower(d_txt)
+    c_lieu = len(_LIEU_PATTERNS.findall(cn))
+    c_pop = len(_POP_PATTERNS.findall(cn))
+    d_lieu = len(_LIEU_PATTERNS.findall(dn))
+    d_pop = len(_POP_PATTERNS.findall(dn))
+
+    # swap only when C is clearly a place (lieu > pop) and D is clearly a population/grade (pop > lieu)
+    if c_lieu > 0 and d_pop > 0 and c_lieu > c_pop and d_pop > d_lieu:
+        return d_txt, c_txt
+    return c_txt, d_txt
+
+
 def _aggregate_communication_by_date(filepaths: List[str]) -> Dict[str, object]:
     """يضع كل حدث في الورقة الثالثة (Communication sociele) في سطر مستقل بالشكل:
     T1 : اسم الحدث (UDS ...)
@@ -897,6 +991,7 @@ def _aggregate_communication_by_date(filepaths: List[str]) -> Dict[str, object]:
             b_raw = ws.cell(r, 2).value
             c_txt = str(ws.cell(r, 3).value or "").strip()
             d_txt = str(ws.cell(r, 4).value or "").strip()
+            c_txt, d_txt = _fix_swapped_pop_lieu(c_txt, d_txt)
             e_txt = str(ws.cell(r, 5).value or "").strip()
 
             nums: Dict[int, Optional[int]] = {}
