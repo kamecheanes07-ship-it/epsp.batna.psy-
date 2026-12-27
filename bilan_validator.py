@@ -1,3 +1,4 @@
+import math
 import unicodedata
 import pathlib
 # -*- coding: utf-8 -*-
@@ -781,6 +782,111 @@ def _write_cells_preserving_template(
                     v_el.text = str(ss_idx)
 
             if sname == SHEET_COMM and row_map:
+                # ضبط عرض الأعمدة A..E تلقائياً وارتفاع كل سطر (17+) لمنع قصّ النص أو التفافه بشكل سيئ
+                col_min_max = {
+                    1: (38.0, 54.0),  # A: Thèmes
+                    2: (14.5, 16.0),  # B: Dates (DD/MM/YYYY)
+                    3: (20.0, 30.0),  # C: Population cible
+                    4: (26.0, 38.0),  # D: Lieu
+                    5: (20.0, 30.0),  # E: Supports et moyens utilisés
+                }
+                col_max_line_len = {c: 0 for c in col_min_max}
+                row_text_map: Dict[int, Dict[int, str]] = {}
+
+                for coord, val in updates.items():
+                    mc_u = re.match(r"^([A-Z]+)(\d+)$", coord)
+                    if not mc_u:
+                        continue
+                    r_u = int(mc_u.group(2))
+                    c_u = _col_letters_to_index(mc_u.group(1))
+                    if r_u >= 17 and c_u in col_min_max and val is not None:
+                        txt_u = str(val).replace("\r\n", "\n").replace("\r", "\n").strip()
+                        if txt_u:
+                            row_text_map.setdefault(r_u, {})[c_u] = txt_u
+                            longest = max((len(part) for part in txt_u.split("\n")), default=0)
+                            if longest > col_max_line_len[c_u]:
+                                col_max_line_len[c_u] = longest
+
+                # Calculate final column widths
+                final_col_widths: Dict[int, float] = {}
+                for c_idx, (w_min, w_max) in col_min_max.items():
+                    if c_idx == 2:
+                        # Date column fits DD/MM/YYYY cleanly unless multi-line
+                        needed = max(w_min, min(w_max, col_max_line_len[c_idx] * 1.15 + 3.0))
+                    else:
+                        factor = 1.05 if c_idx == 1 else 1.02
+                        needed = max(w_min, min(w_max, col_max_line_len[c_idx] * factor + 3.0))
+                    final_col_widths[c_idx] = round(needed, 2)
+
+                # Apply widths to <cols>
+                cols_el = root.find(f"{{{NS_MAIN}}}cols")
+                if cols_el is not None:
+                    for c_idx, new_w in final_col_widths.items():
+                        matched = False
+                        for col_el in cols_el.findall(f"{{{NS_MAIN}}}col"):
+                            cmin = int(col_el.get("min", "0"))
+                            cmax = int(col_el.get("max", "0"))
+                            if cmin <= c_idx <= cmax:
+                                if cmin == c_idx and cmax == c_idx:
+                                    col_el.set("width", str(new_w))
+                                    col_el.set("customWidth", "1")
+                                    matched = True
+                                    break
+                        if not matched:
+                            new_col_el = ET.Element(f"{{{NS_MAIN}}}col", {
+                                "min": str(c_idx),
+                                "max": str(c_idx),
+                                "width": str(new_w),
+                                "customWidth": "1",
+                            })
+                            cols_el.append(new_col_el)
+
+                # Estimate wrapped line count per row using Excel proportional font heuristic
+                def _count_wrapped_lines(text: str, col_w: float, is_bold: bool) -> int:
+                    eff_chars = max(8, int(col_w * (0.86 if is_bold else 0.96)))
+                    total = 0
+                    for para in text.split("\n"):
+                        para = para.strip()
+                        if not para:
+                            total += 1
+                            continue
+                        words = para.split(" ")
+                        cur_len = 0
+                        lines_p = 1
+                        for w in words:
+                            wl = len(w)
+                            if cur_len == 0:
+                                if wl > eff_chars:
+                                    lines_p += (wl - 1) // eff_chars
+                                    cur_len = wl % eff_chars or eff_chars
+                                else:
+                                    cur_len = wl
+                            elif cur_len + 1 + wl <= eff_chars:
+                                cur_len += 1 + wl
+                            else:
+                                lines_p += 1
+                                if wl > eff_chars:
+                                    lines_p += (wl - 1) // eff_chars
+                                    cur_len = wl % eff_chars or eff_chars
+                                else:
+                                    cur_len = wl
+                        total += lines_p
+                    return max(1, total)
+
+                for r_u, cols_txt in row_text_map.items():
+                    row_el_u = row_map.get(r_u)
+                    if row_el_u is None:
+                        continue
+                    max_lines = 1
+                    for c_idx, txt_u in cols_txt.items():
+                        ln_cnt = _count_wrapped_lines(txt_u, final_col_widths[c_idx], is_bold=(c_idx == 1))
+                        if ln_cnt > max_lines:
+                            max_lines = ln_cnt
+                    # Comfortable vertical padding so top/bottom lines never clip
+                    new_ht = round(max(20.0, max_lines * 15.5 + 8.0), 2)
+                    row_el_u.set("ht", str(new_ht))
+                    row_el_u.set("customHeight", "1")
+
                 max_row_written = max(row_map.keys())
                 dim_el = root.find(f"{{{NS_MAIN}}}dimension")
                 if dim_el is not None:
@@ -858,8 +964,18 @@ def _wrap_div_formulas_in_xml(xml_bytes: bytes) -> bytes:
     return re.sub(r"<f(\s+[^>]*)?>([^<]+)</f>", repl, text).encode("utf-8")
 
 
+def _excel_serial_to_date(val: float) -> Optional[datetime.date]:
+    try:
+        num = float(val)
+    except (ValueError, TypeError):
+        return None
+    if 30000 <= num <= 65000:
+        return datetime.date(1899, 12, 30) + datetime.timedelta(days=int(round(num)))
+    return None
+
+
 def _normalize_event_date(raw_val: object) -> Tuple[str, str, bool]:
-    """Returns (sort_key, display_text, is_real_date)."""
+    """Returns (sort_key, display_text, is_real_date) with DD/MM/YYYY formatting and Excel serial decoding."""
     if raw_val is None:
         return ("", "", False)
     if isinstance(raw_val, datetime.datetime):
@@ -867,16 +983,63 @@ def _normalize_event_date(raw_val: object) -> Tuple[str, str, bool]:
         return (d.strftime("%Y-%m-%d"), d.strftime("%d/%m/%Y"), True)
     if isinstance(raw_val, datetime.date):
         return (raw_val.strftime("%Y-%m-%d"), raw_val.strftime("%d/%m/%Y"), True)
-    s = str(raw_val).strip()
+    if isinstance(raw_val, (int, float)) and not isinstance(raw_val, bool):
+        d = _excel_serial_to_date(raw_val)
+        if d is not None:
+            return (d.strftime("%Y-%m-%d"), d.strftime("%d/%m/%Y"), True)
+
+    s = str(raw_val).replace("\xa0", " ").strip()
     if not s:
         return ("", "", False)
-    # Try common date formats
-    for fmt in ("%d/%m/%Y", "%d-%m-%Y", "%Y-%m-%d", "%Y/%m/%d", "%d.%m.%Y", "%d/%m/%y"):
+
+    # Pure Excel serial string (e.g. "46287" or "46287.0" or "46287,0")
+    s_num = s.replace(",", ".")
+    if re.fullmatch(r"\d{5}(?:\.\d+)?", s_num):
+        d = _excel_serial_to_date(float(s_num))
+        if d is not None:
+            return (d.strftime("%Y-%m-%d"), d.strftime("%d/%m/%Y"), True)
+
+    # Standard date formats (handle leading/trailing text or timestamps)
+    iso_m = re.fullmatch(r"(\d{4})[-/.](\d{1,2})[-/.](\d{1,2})(?:[T\s]+\d{1,2}:\d{2}(?::\d{2})?)?", s)
+    if iso_m:
         try:
-            d = datetime.datetime.strptime(s[:10], fmt).date()
+            d = datetime.date(int(iso_m.group(1)), int(iso_m.group(2)), int(iso_m.group(3)))
             return (d.strftime("%Y-%m-%d"), d.strftime("%d/%m/%Y"), True)
         except ValueError:
             pass
+
+    dmy_m = re.fullmatch(r"(\d{1,2})[-/.](\d{1,2})[-/.](\d{2}|\d{4})(?:\s+\d{1,2}:\d{2}(?::\d{2})?)?", s)
+    if dmy_m:
+        try:
+            yr = int(dmy_m.group(3))
+            if yr < 100:
+                yr += 2000
+            d = datetime.date(yr, int(dmy_m.group(2)), int(dmy_m.group(1)))
+            return (d.strftime("%Y-%m-%d"), d.strftime("%d/%m/%Y"), True)
+        except ValueError:
+            pass
+
+    # Mixed text containing 5-digit Excel serial numbers (e.g. "46287 / 46288" or multi-line)
+    def _replace_serial(match: re.Match) -> str:
+        d_tok = _excel_serial_to_date(float(match.group(0)))
+        return d_tok.strftime("%d/%m/%Y") if d_tok is not None else match.group(0)
+
+    def _replace_iso(match: re.Match) -> str:
+        try:
+            d_tok = datetime.date(int(match.group(1)), int(match.group(2)), int(match.group(3)))
+            return d_tok.strftime("%d/%m/%Y")
+        except ValueError:
+            return match.group(0)
+
+    converted = re.sub(r"\b\d{5}\b", _replace_serial, s)
+    converted = re.sub(r"\b(\d{4})-(\d{1,2})-(\d{1,2})\b", _replace_iso, converted)
+    if converted != s:
+        m_first = re.search(r"(\d{2})/(\d{2})/(\d{4})", converted)
+        if m_first:
+            sk = f"{m_first.group(3)}-{m_first.group(2)}-{m_first.group(1)}"
+            return (sk, converted, True)
+        return (converted.lower(), converted, False)
+
     return (s.lower(), s, False)
 
 
