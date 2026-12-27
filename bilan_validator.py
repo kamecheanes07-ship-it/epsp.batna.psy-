@@ -1,3 +1,4 @@
+import pathlib
 # -*- coding: utf-8 -*-
 """
 محرك التحقق القوي والشامل من ملفات إحصائيات UDS وحفظها وتجميعها
@@ -845,13 +846,40 @@ def _join_unique(items: List[str], sep: str = " / ") -> str:
         if k not in seen:
             seen.add(k)
             out.append(s)
-    return sep.join(out)
+    return s
+
+
+def _format_uds_label(raw_uds: str) -> str:
+    s = re.sub(r"\s+", " ", str(raw_uds or "").strip())
+    if not s:
+        return ""
+    if s.upper().startswith("UDS"):
+        return s
+    return f"UDS {s}"
+
+
+def _extract_source_uds_name(wb: openpyxl.Workbook, fallback_path: str) -> str:
+    for sn in (SHEET_COMM, SHEET_TROUBLE, SHEET_ORIENTE):
+        if sn in wb.sheetnames:
+            val = wb[sn]["B9"].value
+            if val is not None and str(val).strip():
+                v = re.sub(r"\s+", " ", str(val).strip())
+                if v.upper() != "EPSP BATNA":
+                    return v
+    # Fallback: parent folder above year folder (<UDS>/<year>/<trim>/file.xlsx)
+    parts = pathlib.Path(fallback_path).parts
+    if len(parts) >= 4:
+        return parts[-4]
+    return ""
 
 
 def _aggregate_communication_by_date(filepaths: List[str]) -> Dict[str, object]:
-    """يجمع أحداث الورقة الثالثة (Communication sociele) حسب اليوم في سطر واحد مع جمع المتدخلين F..L."""
-    groups: Dict[Tuple[int, str], Dict[str, object]] = {}
-    nodate_counter = 0
+    """يضع كل حدث في الورقة الثالثة (Communication sociele) في سطر مستقل بالشكل:
+    T1 : اسم الحدث (UDS ...)
+    مرتباً زمنياً حسب التاريخ دون دمج الأحداث المتوافقة في نفس اليوم.
+    """
+    events: List[Tuple[Tuple[int, str, int], Dict[str, object]]] = []
+    seq = 0
 
     for fp in filepaths:
         if not os.path.isfile(fp):
@@ -860,6 +888,8 @@ def _aggregate_communication_by_date(filepaths: List[str]) -> Dict[str, object]:
         if SHEET_COMM not in wb.sheetnames:
             wb.close()
             continue
+
+        uds_label = _format_uds_label(_extract_source_uds_name(wb, fp))
         ws = wb[SHEET_COMM]
         max_r = max(ws.max_row, 26)
         for r in range(17, max_r + 1):
@@ -869,69 +899,70 @@ def _aggregate_communication_by_date(filepaths: List[str]) -> Dict[str, object]:
             d_txt = str(ws.cell(r, 4).value or "").strip()
             e_txt = str(ws.cell(r, 5).value or "").strip()
 
-            nums = {}
+            nums: Dict[int, Optional[int]] = {}
             has_num = False
             for c_idx in range(6, 13):  # F..L
                 v, err = _int_num(ws.cell(r, c_idx).value)
                 if not err and v > 0:
-                    nums[c_idx] = float(v)
+                    nums[c_idx] = int(v)
                     has_num = True
                 else:
-                    nums[c_idx] = 0.0
+                    nums[c_idx] = None
 
             if not any([a_txt, b_raw, c_txt, d_txt, e_txt, has_num]):
                 continue
 
-            sort_key, disp_date, is_date = _normalize_event_date(b_raw)
-            if is_date:
-                gkey = (0, sort_key)
-            elif disp_date:
-                gkey = (1, sort_key)
+            # إزالة البادئة القديمة "T1 :" إن وُجدت عند إعادة القراءة من ملف ANNUEL
+            clean_theme = re.sub(r"^T\s*\d+\s*:\s*", "", a_txt, flags=re.IGNORECASE).strip()
+
+            # إلحاق اسم الوحدة (UDS ...) إذا لم يكن موجوداً بالفعل في نهاية النص
+            has_uds_tag = bool(re.search(r"\(\s*UDS\b[^)]*\)\s*$", clean_theme, flags=re.IGNORECASE))
+            if not has_uds_tag and uds_label:
+                if clean_theme:
+                    final_theme = f"{clean_theme} ({uds_label})"
+                else:
+                    final_theme = f"({uds_label})"
             else:
-                nodate_counter += 1
-                gkey = (2, f"{nodate_counter:04d}")
+                final_theme = clean_theme
 
-            if gkey not in groups:
-                groups[gkey] = {
-                    "date": disp_date,
-                    "themes": [],
-                    "pops": [],
-                    "lieux": [],
-                    "supports": [],
-                    "nums": {c_idx: 0.0 for c_idx in range(6, 13)},
-                }
-
-            g = groups[gkey]
-            if a_txt:
-                g["themes"].append(a_txt)
-            if c_txt:
-                g["pops"].append(c_txt)
-            if d_txt:
-                g["lieux"].append(d_txt)
-            if e_txt:
-                g["supports"].append(e_txt)
-            for c_idx in range(6, 13):
-                g["nums"][c_idx] += nums[c_idx]
+            sort_key, disp_date, is_date = _normalize_event_date(b_raw)
+            order_bucket = 0 if is_date else (1 if disp_date else 2)
+            seq += 1
+            events.append((
+                (order_bucket, sort_key, seq),
+                {
+                    "theme": final_theme,
+                    "date": disp_date or None,
+                    "pop": c_txt or None,
+                    "lieu": d_txt or None,
+                    "support": e_txt or None,
+                    "nums": nums,
+                },
+            ))
         wb.close()
 
-    # Clear rows 17..26 in template before filling grouped rows
+    # Sort chronologically (keeping insertion order for same date)
+    events.sort(key=lambda item: item[0])
+
+    # Clear template rows 17..26 (and any extra rows if needed)
+    clear_until = max(26, 16 + len(events))
     comm_updates: Dict[str, object] = {}
-    for r in range(17, 27):
+    for r in range(17, clear_until + 1):
         for c_idx in range(1, 13):
             comm_updates[f"{get_column_letter(c_idx)}{r}"] = None
 
-    for offset, gkey in enumerate(sorted(groups.keys())):
-        r = 17 + offset
-        g = groups[gkey]
-        theme_str = _join_unique(g["themes"])
-        comm_updates[f"A{r}"] = theme_str if theme_str else f"T{offset + 1} :"
-        comm_updates[f"B{r}"] = g["date"] if g["date"] else None
-        comm_updates[f"C{r}"] = _join_unique(g["pops"]) or None
-        comm_updates[f"D{r}"] = _join_unique(g["lieux"]) or None
-        comm_updates[f"E{r}"] = _join_unique(g["supports"]) or None
+    for idx, (_sk, ev) in enumerate(events, start=1):
+        r = 16 + idx
+        if ev["theme"]:
+            comm_updates[f"A{r}"] = f"T{idx} : {ev['theme']}"
+        else:
+            comm_updates[f"A{r}"] = f"T{idx} :"
+        comm_updates[f"B{r}"] = ev["date"]
+        comm_updates[f"C{r}"] = ev["pop"]
+        comm_updates[f"D{r}"] = ev["lieu"]
+        comm_updates[f"E{r}"] = ev["support"]
         for c_idx in range(6, 13):
-            v = g["nums"][c_idx]
-            comm_updates[f"{get_column_letter(c_idx)}{r}"] = int(v) if v > 0 else None
+            comm_updates[f"{get_column_letter(c_idx)}{r}"] = ev["nums"][c_idx]
 
     return comm_updates
 
