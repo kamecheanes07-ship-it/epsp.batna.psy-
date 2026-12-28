@@ -10,6 +10,7 @@
 import os
 import sys
 import subprocess
+import threading
 import tkinter as tk
 from tkinter import ttk, filedialog, messagebox
 from bilan_validator import (
@@ -40,6 +41,19 @@ from dss_manager import (
     get_dss_dashboard_rows,
     DssValidationResult,
 )
+from cloud_sync import (
+    DEFAULT_REPO_ID,
+    get_stats_root,
+    load_hf_config,
+    save_hf_config,
+    test_connection as hf_test_connection,
+    list_cloud_files as hf_list_cloud_files,
+    upload_entire_archive as hf_upload_archive,
+    download_entire_archive as hf_download_archive,
+    upload_custom_file as hf_upload_custom_file,
+    download_cloud_file as hf_download_single,
+    delete_cloud_file as hf_delete_single,
+)
 
 
 def resource_path(relative_path: str) -> str:
@@ -57,7 +71,8 @@ class BilanApp(tk.Tk):
         self.title("نظام إحصائيات UDS الاحترافي - EPSP Batna")
         self.geometry("1160x740")
         self.minsize(1020, 640)
-        self.configure(bg="#F0F4F8")
+        self.configure(bg="#F4F7FA")
+        self.geometry("1220x780")
 
         self.selected_file: str = ""
         self.last_result: ValidationResult | None = None
@@ -66,6 +81,9 @@ class BilanApp(tk.Tk):
         self.psycho_results: list[tuple[str, PsychoRecord]] = []
         self.dss_template_path: str = resource_path(DSS_TEMPLATE_NAME)
         self.dss_results: list[tuple[str, DssValidationResult]] = []
+        self.cloud_cfg: dict = load_hf_config()
+        self.cloud_files_all: list[str] = []
+        self.cloud_busy: bool = False
 
         self._setup_styles()
         self._build_ui()
@@ -76,82 +94,148 @@ class BilanApp(tk.Tk):
     def _setup_styles(self):
         style = ttk.Style(self)
         style.theme_use("clam")
-        style.configure("Treeview", font=("Segoe UI", 10), rowheight=30)
-        style.configure("Treeview.Heading", font=("Segoe UI", 10, "bold"), background="#1A365D", foreground="white")
-        style.configure("TNotebook.Tab", font=("Segoe UI", 10, "bold"), padding=[10, 8])
+        style.configure(
+            "Treeview",
+            font=("Segoe UI", 10),
+            rowheight=32,
+            background="#FFFFFF",
+            fieldbackground="#FFFFFF",
+            foreground="#1E293B",
+            borderwidth=0,
+        )
+        style.map(
+            "Treeview",
+            background=[("selected", "#DBEAFE")],
+            foreground=[("selected", "#0F2942")],
+        )
+        style.configure(
+            "Treeview.Heading",
+            font=("Segoe UI", 10, "bold"),
+            background="#EDF2F7",
+            foreground="#0F2942",
+            relief="flat",
+            padding=[8, 8],
+        )
+        style.map(
+            "Treeview.Heading",
+            background=[("active", "#E2E8F0")],
+        )
+        style.configure(
+            "TNotebook",
+            background="#FFFFFF",
+            borderwidth=0,
+            tabmargins=[10, 4, 10, 0],
+        )
+        style.configure(
+            "TNotebook.Tab",
+            font=("Segoe UI", 10, "bold"),
+            padding=[14, 9],
+            background="#FFFFFF",
+            foreground="#475569",
+            borderwidth=0,
+        )
+        style.map(
+            "TNotebook.Tab",
+            background=[("selected", "#EFF6FF"), ("active", "#F8FAFC")],
+            foreground=[("selected", "#1D5B8A"), ("active", "#0F2942")],
+        )
 
     def _build_ui(self):
-        # الشريط العلوي
-        header = tk.Frame(self, bg="#1A365D", height=64)
+        # الشريط العلوي الاحترافي
+        header = tk.Frame(self, bg="#0F2942", height=66)
         header.pack(fill="x")
+        header.pack_propagate(False)
+
+        title_wrap = tk.Frame(header, bg="#0F2942")
+        title_wrap.pack(side="right", padx=20, pady=10)
         tk.Label(
-            header,
+            title_wrap,
             text="نظام التحقق الذكي وتجميع إحصائيات UDS — EPSP Batna",
-            font=("Segoe UI", 15, "bold"),
-            bg="#1A365D",
-            fg="white",
-            pady=14,
-        ).pack(side="right", padx=20)
+            font=("Segoe UI", 14, "bold"),
+            bg="#0F2942",
+            fg="#FFFFFF",
+        ).pack(side="right")
+        tk.Label(
+            title_wrap,
+            text="النسخة الاحترافية",
+            font=("Segoe UI", 8, "bold"),
+            bg="#1E3E5C",
+            fg="#CBD5E1",
+            padx=10,
+            pady=3,
+        ).pack(side="right", padx=(0, 12))
 
         tk.Button(
             header,
             text="📁 فتح مجلد الإحصائيات",
-            font=("Segoe UI", 10, "bold"),
-            bg="#2B6CB0",
-            fg="white",
+            font=("Segoe UI", 9, "bold"),
+            bg="#1E3E5C",
+            fg="#FFFFFF",
+            activebackground="#29527A",
+            activeforeground="#FFFFFF",
             relief="flat",
+            bd=0,
             padx=14,
-            pady=6,
+            pady=7,
             cursor="hand2",
             command=self.on_open_stats_folder,
-        ).pack(side="left", padx=12, pady=12)
+        ).pack(side="left", padx=(16, 6), pady=15)
 
         tk.Button(
             header,
             text="📄 تغيير القالب الفارغ",
-            font=("Segoe UI", 10),
-            bg="#E2E8F0",
-            fg="#1A202C",
+            font=("Segoe UI", 9, "bold"),
+            bg="#17334E",
+            fg="#E2E8F0",
+            activebackground="#24486B",
+            activeforeground="#FFFFFF",
             relief="flat",
-            padx=12,
-            pady=6,
+            bd=0,
+            padx=14,
+            pady=7,
             cursor="hand2",
             command=self.on_select_template,
-        ).pack(side="left", padx=4, pady=12)
+        ).pack(side="left", padx=4, pady=15)
+
+        # شريط علوي أبيض خفيف للتبويبات
+        accent_line = tk.Frame(self, bg="#1D5B8A", height=2)
+        accent_line.pack(fill="x")
 
         # التبويبات الرئيسية
         self.notebook = ttk.Notebook(self)
-        self.notebook.pack(fill="both", expand=True, padx=12, pady=10)
+        self.notebook.pack(fill="both", expand=True, padx=14, pady=(8, 12))
 
-        self.tab_single = tk.Frame(self.notebook, bg="#F0F4F8")
-        self.tab_batch = tk.Frame(self.notebook, bg="#F0F4F8")
-        self.tab_dash = tk.Frame(self.notebook, bg="#F0F4F8")
-        self.tab_psycho = tk.Frame(self.notebook, bg="#F0F4F8")
+        self.tab_single = tk.Frame(self.notebook, bg="#F4F7FA")
+        self.tab_batch = tk.Frame(self.notebook, bg="#F4F7FA")
+        self.tab_dash = tk.Frame(self.notebook, bg="#F4F7FA")
+        self.tab_psycho = tk.Frame(self.notebook, bg="#F4F7FA")
+        self.tab_dss = tk.Frame(self.notebook, bg="#F4F7FA")
+        self.tab_cloud = tk.Frame(self.notebook, bg="#F4F7FA")
 
-        self.notebook.add(self.tab_single, text=" 🔍 UDS ملف واحد ")
-        self.notebook.add(self.tab_batch, text=" 📚 UDS عدة ملفات ")
+        self.notebook.add(self.tab_single, text=" 🔍 ملف واحد UDS ")
+        self.notebook.add(self.tab_batch, text=" 📚 عدة ملفات UDS ")
         self.notebook.add(self.tab_dash, text=" 📊 لوحة UDS (14) ")
-        self.tab_dss = tk.Frame(self.notebook, bg="#F0F4F8")
-
         self.notebook.add(self.tab_psycho, text=" 🧠 Psychologie ")
         self.notebook.add(self.tab_dss, text=" 📋 DSS (4 فصول) ")
+        self.notebook.add(self.tab_cloud, text=" ☁️ الأرشيف السحابي ")
 
         self._build_single_tab()
         self._build_batch_tab()
         self._build_dash_tab()
         self._build_psycho_tab()
         self._build_dss_tab()
+        self._build_cloud_tab()
 
     # ==================== تبويب 1: ملف واحد ====================
     def _build_single_tab(self):
-        ctrl = tk.Frame(self.tab_single, bg="#F0F4F8", pady=10, padx=10)
+        ctrl = tk.Frame(self.tab_single, bg="#F4F7FA", pady=10, padx=10)
         ctrl.pack(fill="x")
 
         self.btn_select = tk.Button(
             ctrl,
             text="📂  اختيار ملف إكسل للتحقق",
             font=("Segoe UI", 11, "bold"),
-            bg="#2B6CB0",
+            bg="#1D5B8A",
             fg="white",
             relief="flat",
             padx=18,
@@ -165,7 +249,7 @@ class BilanApp(tk.Tk):
             ctrl,
             text="💾  حفظ الملف وتحديث المجاميع",
             font=("Segoe UI", 11, "bold"),
-            bg="#2F855A",
+            bg="#0F766E",
             fg="white",
             relief="flat",
             padx=18,
@@ -180,7 +264,7 @@ class BilanApp(tk.Tk):
             ctrl,
             text="📋  نسخ تقرير الأخطاء",
             font=("Segoe UI", 10, "bold"),
-            bg="#DD6B20",
+            bg="#D97706",
             fg="white",
             relief="flat",
             padx=14,
@@ -229,7 +313,7 @@ class BilanApp(tk.Tk):
         )
         self.status_banner.pack(fill="x", padx=10, pady=(0, 8))
 
-        tbl_frame = tk.Frame(self.tab_single, bg="#F0F4F8")
+        tbl_frame = tk.Frame(self.tab_single, bg="#F4F7FA")
         tbl_frame.pack(fill="both", expand=True, padx=10, pady=(0, 10))
 
         self.tree = ttk.Treeview(tbl_frame, columns=("message", "cell", "sheet"), show="headings")
@@ -248,14 +332,14 @@ class BilanApp(tk.Tk):
 
     # ==================== تبويب 2: عدة ملفات دفعة واحدة ====================
     def _build_batch_tab(self):
-        ctrl = tk.Frame(self.tab_batch, bg="#F0F4F8", pady=10, padx=10)
+        ctrl = tk.Frame(self.tab_batch, bg="#F4F7FA", pady=10, padx=10)
         ctrl.pack(fill="x")
 
         tk.Button(
             ctrl,
             text="📂  اختيار عدة ملفات إكسل معاً",
             font=("Segoe UI", 11, "bold"),
-            bg="#2B6CB0",
+            bg="#1D5B8A",
             fg="white",
             relief="flat",
             padx=16,
@@ -268,7 +352,7 @@ class BilanApp(tk.Tk):
             ctrl,
             text="💾  حفظ جميع الملفات السليمة دفعة واحدة",
             font=("Segoe UI", 11, "bold"),
-            bg="#2F855A",
+            bg="#0F766E",
             fg="white",
             relief="flat",
             padx=16,
@@ -289,7 +373,7 @@ class BilanApp(tk.Tk):
         )
         self.lbl_batch_summary.pack(fill="x", padx=10, pady=(0, 8))
 
-        tbl_frame = tk.Frame(self.tab_batch, bg="#F0F4F8")
+        tbl_frame = tk.Frame(self.tab_batch, bg="#F4F7FA")
         tbl_frame.pack(fill="both", expand=True, padx=10, pady=(0, 10))
 
         self.batch_tree = ttk.Treeview(tbl_frame, columns=("status", "trim", "uds", "file"), show="headings")
@@ -313,10 +397,10 @@ class BilanApp(tk.Tk):
 
     # ==================== تبويب 3: لوحة متابعة الوحدات الـ 14 ====================
     def _build_dash_tab(self):
-        ctrl = tk.Frame(self.tab_dash, bg="#F0F4F8", pady=10, padx=10)
+        ctrl = tk.Frame(self.tab_dash, bg="#F4F7FA", pady=10, padx=10)
         ctrl.pack(fill="x")
 
-        tk.Label(ctrl, text="السنة الدراسية:", font=("Segoe UI", 11, "bold"), bg="#F0F4F8").pack(side="right", padx=(6, 0))
+        tk.Label(ctrl, text="السنة الدراسية:", font=("Segoe UI", 11, "bold"), bg="#F4F7FA").pack(side="right", padx=(6, 0))
         self.year_var = tk.StringVar(value="2026-2027")
         self.cmb_year = ttk.Combobox(ctrl, textvariable=self.year_var, values=get_available_years(), state="readonly", width=14, font=("Segoe UI", 10))
         self.cmb_year.pack(side="right", padx=8)
@@ -326,7 +410,7 @@ class BilanApp(tk.Tk):
             ctrl,
             text="🔄  تحديث اللوحة",
             font=("Segoe UI", 10, "bold"),
-            bg="#2B6CB0",
+            bg="#1D5B8A",
             fg="white",
             relief="flat",
             padx=14,
@@ -339,7 +423,7 @@ class BilanApp(tk.Tk):
             ctrl,
             text="🔧  إصلاح وإعادة توليد كل ملفات الأرشيف (بدون إعادة إدخال)",
             font=("Segoe UI", 10, "bold"),
-            bg="#DD6B20",
+            bg="#D97706",
             fg="white",
             relief="flat",
             padx=14,
@@ -353,12 +437,12 @@ class BilanApp(tk.Tk):
             text="",
             font=("Segoe UI", 11, "bold"),
             bg="#EDF2F7",
-            fg="#1A365D",
+            fg="#0F2942",
             pady=8,
         )
         self.lbl_dash_stats.pack(fill="x", padx=10, pady=(0, 8))
 
-        tbl_frame = tk.Frame(self.tab_dash, bg="#F0F4F8")
+        tbl_frame = tk.Frame(self.tab_dash, bg="#F4F7FA")
         tbl_frame.pack(fill="both", expand=True, padx=10, pady=(0, 10))
 
         self.dash_tree = ttk.Treeview(tbl_frame, columns=("ann", "t3", "t2", "t1", "uds"), show="headings")
@@ -637,14 +721,14 @@ class BilanApp(tk.Tk):
 
     # ==================== تبويب 4: إحصائيات الاستشارة النفسية ====================
     def _build_psycho_tab(self):
-        ctrl = tk.Frame(self.tab_psycho, bg="#F0F4F8", pady=10, padx=10)
+        ctrl = tk.Frame(self.tab_psycho, bg="#F4F7FA", pady=10, padx=10)
         ctrl.pack(fill="x")
 
         tk.Button(
             ctrl,
             text="📂  اختيار ملف/ملفات الاستشارة النفسية",
             font=("Segoe UI", 11, "bold"),
-            bg="#2B6CB0",
+            bg="#1D5B8A",
             fg="white",
             relief="flat",
             padx=14,
@@ -657,7 +741,7 @@ class BilanApp(tk.Tk):
             ctrl,
             text="💾  حفظ وتحديث MENSUEL و SEMESTRIEL",
             font=("Segoe UI", 11, "bold"),
-            bg="#2F855A",
+            bg="#0F766E",
             fg="white",
             relief="flat",
             padx=14,
@@ -696,7 +780,7 @@ class BilanApp(tk.Tk):
             self.tab_psycho,
             text=" الملفات المختارة للتحقق (انقر مرتين على أي ملف لعرض التفاصيل أو الأخطاء) ",
             font=("Segoe UI", 10, "bold"),
-            bg="#F0F4F8",
+            bg="#F4F7FA",
             fg="#2D3748",
             padx=6,
             pady=4,
@@ -738,16 +822,16 @@ class BilanApp(tk.Tk):
             self.tab_psycho,
             text=" الملفات المحفوظة في مجلد الاستشارة النفسية ",
             font=("Segoe UI", 10, "bold"),
-            bg="#F0F4F8",
+            bg="#F4F7FA",
             fg="#2D3748",
             padx=6,
             pady=4,
         )
         saved_frame.pack(fill="both", expand=True, padx=10, pady=(0, 8))
 
-        s_ctrl = tk.Frame(saved_frame, bg="#F0F4F8", pady=4)
+        s_ctrl = tk.Frame(saved_frame, bg="#F4F7FA", pady=4)
         s_ctrl.pack(fill="x")
-        tk.Label(s_ctrl, text="السنة:", font=("Segoe UI", 10, "bold"), bg="#F0F4F8").pack(side="right", padx=(6, 0))
+        tk.Label(s_ctrl, text="السنة:", font=("Segoe UI", 10, "bold"), bg="#F4F7FA").pack(side="right", padx=(6, 0))
         self.psycho_year_var = tk.StringVar(value="2026")
         self.cmb_psycho_year = ttk.Combobox(
             s_ctrl,
@@ -764,7 +848,7 @@ class BilanApp(tk.Tk):
             s_ctrl,
             text="🔄 تحديث",
             font=("Segoe UI", 9, "bold"),
-            bg="#2B6CB0",
+            bg="#1D5B8A",
             fg="white",
             relief="flat",
             padx=10,
@@ -941,14 +1025,14 @@ class BilanApp(tk.Tk):
 
     # ==================== تبويب 5: أنشطة DSS (4 فصول + سنوي) ====================
     def _build_dss_tab(self):
-        ctrl = tk.Frame(self.tab_dss, bg="#F0F4F8", pady=10, padx=10)
+        ctrl = tk.Frame(self.tab_dss, bg="#F4F7FA", pady=10, padx=10)
         ctrl.pack(fill="x")
 
         tk.Button(
             ctrl,
             text="📂  اختيار ملف/ملفات DSS (4 فصول)",
             font=("Segoe UI", 11, "bold"),
-            bg="#2B6CB0",
+            bg="#1D5B8A",
             fg="white",
             relief="flat",
             padx=14,
@@ -961,7 +1045,7 @@ class BilanApp(tk.Tk):
             ctrl,
             text="💾  حفظ وتحديث الفصول و ANNUEL و EPSP Batna",
             font=("Segoe UI", 11, "bold"),
-            bg="#2F855A",
+            bg="#0F766E",
             fg="white",
             relief="flat",
             padx=14,
@@ -999,7 +1083,7 @@ class BilanApp(tk.Tk):
             self.tab_dss,
             text=" الملفات المختارة للتحقق (انقر مرتين لعرض التفاصيل أو الأخطاء) ",
             font=("Segoe UI", 10, "bold"),
-            bg="#F0F4F8",
+            bg="#F4F7FA",
             fg="#2D3748",
             padx=6,
             pady=4,
@@ -1038,16 +1122,16 @@ class BilanApp(tk.Tk):
             self.tab_dss,
             text=" لوحة متابعة وحدات DSS (الفصول 1 - 2 - 3 - 4 - ANNUEL) ",
             font=("Segoe UI", 10, "bold"),
-            bg="#F0F4F8",
+            bg="#F4F7FA",
             fg="#2D3748",
             padx=6,
             pady=4,
         )
         dash_frame.pack(fill="both", expand=True, padx=10, pady=(0, 8))
 
-        d_ctrl = tk.Frame(dash_frame, bg="#F0F4F8", pady=4)
+        d_ctrl = tk.Frame(dash_frame, bg="#F4F7FA", pady=4)
         d_ctrl.pack(fill="x")
-        tk.Label(d_ctrl, text="السنة:", font=("Segoe UI", 10, "bold"), bg="#F0F4F8").pack(side="right", padx=(6, 0))
+        tk.Label(d_ctrl, text="السنة:", font=("Segoe UI", 10, "bold"), bg="#F4F7FA").pack(side="right", padx=(6, 0))
         self.dss_year_var = tk.StringVar(value="2026")
         self.cmb_dss_year = ttk.Combobox(
             d_ctrl,
@@ -1064,7 +1148,7 @@ class BilanApp(tk.Tk):
             d_ctrl,
             text="🔄 تحديث",
             font=("Segoe UI", 9, "bold"),
-            bg="#2B6CB0",
+            bg="#1D5B8A",
             fg="white",
             relief="flat",
             padx=10,
@@ -1229,6 +1313,443 @@ class BilanApp(tk.Tk):
             subprocess.Popen(["open", base_dir])
         else:
             subprocess.Popen(["xdg-open", base_dir])
+
+
+    # ==================== تبويب 6: الأرشيف السحابي (Hugging Face) ====================
+    def _build_cloud_tab(self):
+        # بطاقة الإعدادات والاتصال
+        cfg_card = tk.Frame(
+            self.tab_cloud,
+            bg="#FFFFFF",
+            highlightthickness=1,
+            highlightbackground="#D9E2EC",
+            bd=0,
+            padx=16,
+            pady=12,
+        )
+        cfg_card.pack(fill="x", padx=12, pady=(12, 8))
+
+        tk.Label(
+            cfg_card,
+            text="إعدادات الاتصال بـ Hugging Face Dataset",
+            font=("Segoe UI", 11, "bold"),
+            bg="#FFFFFF",
+            fg="#0F2942",
+            anchor="e",
+        ).pack(fill="x", pady=(0, 8))
+
+        row1 = tk.Frame(cfg_card, bg="#FFFFFF")
+        row1.pack(fill="x", pady=3)
+        tk.Label(row1, text="اسم المستودع (Dataset):", font=("Segoe UI", 9, "bold"), bg="#FFFFFF", fg="#475569", width=22, anchor="e").pack(side="right")
+        self.ent_hf_repo = tk.Entry(row1, font=("Segoe UI", 10), bg="#F8FAFC", fg="#0F2942", relief="solid", bd=1, width=42)
+        self.ent_hf_repo.pack(side="right", padx=8, ipady=4)
+        self.ent_hf_repo.insert(0, self.cloud_cfg.get("repo_id") or DEFAULT_REPO_ID)
+
+        self.btn_hf_test = tk.Button(
+            row1,
+            text="🔍 فحص الاتصال",
+            font=("Segoe UI", 9, "bold"),
+            bg="#FFFFFF",
+            fg="#1D5B8A",
+            relief="solid",
+            bd=1,
+            padx=12,
+            pady=4,
+            cursor="hand2",
+            command=self.on_cloud_test,
+        )
+        self.btn_hf_test.pack(side="left", padx=4)
+
+        row2 = tk.Frame(cfg_card, bg="#FFFFFF")
+        row2.pack(fill="x", pady=4)
+        tk.Label(row2, text="رمز التوكن (HF Token):", font=("Segoe UI", 9, "bold"), bg="#FFFFFF", fg="#475569", width=22, anchor="e").pack(side="right")
+        self.ent_hf_token = tk.Entry(row2, font=("Segoe UI", 10), bg="#F8FAFC", fg="#0F2942", relief="solid", bd=1, width=42, show="•")
+        self.ent_hf_token.pack(side="right", padx=8, ipady=4)
+        self.ent_hf_token.insert(0, self.cloud_cfg.get("token") or "")
+
+        self._hf_show_token = False
+        self.btn_hf_eye = tk.Button(
+            row2,
+            text="إظهار",
+            font=("Segoe UI", 9),
+            bg="#F1F5F9",
+            fg="#334155",
+            relief="flat",
+            padx=10,
+            pady=4,
+            cursor="hand2",
+            command=self._toggle_hf_token_visibility,
+        )
+        self.btn_hf_eye.pack(side="right", padx=2)
+
+        tk.Button(
+            row2,
+            text="💾 حفظ الإعدادات",
+            font=("Segoe UI", 9, "bold"),
+            bg="#0F766E",
+            fg="#FFFFFF",
+            relief="flat",
+            padx=14,
+            pady=5,
+            cursor="hand2",
+            command=self.on_cloud_save_config,
+        ).pack(side="left", padx=4)
+
+        # بطاقة الإجراءات السريعة (مزامنة كاملة + استرجاع + رفع أي ملف)
+        act_card = tk.Frame(
+            self.tab_cloud,
+            bg="#FFFFFF",
+            highlightthickness=1,
+            highlightbackground="#D9E2EC",
+            bd=0,
+            padx=16,
+            pady=12,
+        )
+        act_card.pack(fill="x", padx=12, pady=(0, 8))
+
+        btn_bar = tk.Frame(act_card, bg="#FFFFFF")
+        btn_bar.pack(fill="x")
+
+        self.btn_cloud_sync_up = tk.Button(
+            btn_bar,
+            text="☁️ مزامنة الأرشيف بالكامل (رفع الكل)",
+            font=("Segoe UI", 10, "bold"),
+            bg="#1D5B8A",
+            fg="#FFFFFF",
+            relief="flat",
+            padx=16,
+            pady=8,
+            cursor="hand2",
+            command=self.on_cloud_upload_archive,
+        )
+        self.btn_cloud_sync_up.pack(side="right", padx=(6, 0))
+
+        self.btn_cloud_sync_down = tk.Button(
+            btn_bar,
+            text="📥 استرجاع الأرشيف من السحابة",
+            font=("Segoe UI", 10, "bold"),
+            bg="#FFFFFF",
+            fg="#0F2942",
+            relief="solid",
+            bd=1,
+            padx=14,
+            pady=7,
+            cursor="hand2",
+            command=self.on_cloud_download_archive,
+        )
+        self.btn_cloud_sync_down.pack(side="right", padx=6)
+
+        self.btn_cloud_upload_any = tk.Button(
+            btn_bar,
+            text="📤 أرشفة أي ملف اختياري",
+            font=("Segoe UI", 10, "bold"),
+            bg="#0F766E",
+            fg="#FFFFFF",
+            relief="flat",
+            padx=14,
+            pady=8,
+            cursor="hand2",
+            command=self.on_cloud_upload_custom,
+        )
+        self.btn_cloud_upload_any.pack(side="right", padx=6)
+
+        tk.Label(btn_bar, text="مجلد الرفع الاختياري:", font=("Segoe UI", 9, "bold"), bg="#FFFFFF", fg="#475569").pack(side="right", padx=(10, 4))
+        self.cmb_cloud_folder = ttk.Combobox(
+            btn_bar,
+            values=["Autres", "Archives", "Bilan UDS", "ACIVITE DE CONSULTATION PSYCHOLOGIQUE", "BILAN DES ACTIVITES DSS"],
+            font=("Segoe UI", 9),
+            width=24,
+        )
+        self.cmb_cloud_folder.set("Autres")
+        self.cmb_cloud_folder.pack(side="right", padx=4)
+
+        self.lbl_cloud_status = tk.Label(
+            act_card,
+            text="جاهز للمزامنة مع المستودع: " + (self.cloud_cfg.get("repo_id") or DEFAULT_REPO_ID),
+            font=("Segoe UI", 9, "bold"),
+            bg="#EFF6FF",
+            fg="#1D5B8A",
+            anchor="e",
+            padx=12,
+            pady=7,
+        )
+        self.lbl_cloud_status.pack(fill="x", pady=(10, 0))
+
+        # بطاقة متصفح الملفات السحابية
+        list_card = tk.Frame(
+            self.tab_cloud,
+            bg="#FFFFFF",
+            highlightthickness=1,
+            highlightbackground="#D9E2EC",
+            bd=0,
+            padx=16,
+            pady=12,
+        )
+        list_card.pack(fill="both", expand=True, padx=12, pady=(0, 12))
+
+        top_list = tk.Frame(list_card, bg="#FFFFFF")
+        top_list.pack(fill="x", pady=(0, 8))
+
+        tk.Label(top_list, text="الملفات المؤرشفة في السحابة", font=("Segoe UI", 10, "bold"), bg="#FFFFFF", fg="#0F2942").pack(side="right")
+
+        self.ent_cloud_search = tk.Entry(top_list, font=("Segoe UI", 9), bg="#F8FAFC", fg="#0F2942", relief="solid", bd=1, width=28)
+        self.ent_cloud_search.pack(side="right", padx=10, ipady=3)
+        self.ent_cloud_search.bind("<KeyRelease>", lambda _e: self._filter_cloud_tree())
+        tk.Label(top_list, text="بحث:", font=("Segoe UI", 9), bg="#FFFFFF", fg="#64748B").pack(side="right")
+
+        self.btn_cloud_refresh = tk.Button(
+            top_list,
+            text="🔄 تحديث القائمة",
+            font=("Segoe UI", 9, "bold"),
+            bg="#1D5B8A",
+            fg="#FFFFFF",
+            relief="flat",
+            padx=12,
+            pady=4,
+            cursor="hand2",
+            command=self.on_cloud_refresh_list,
+        )
+        self.btn_cloud_refresh.pack(side="left", padx=4)
+
+        tk.Button(
+            top_list,
+            text="📥 تحميل المحدد",
+            font=("Segoe UI", 9, "bold"),
+            bg="#FFFFFF",
+            fg="#0F2942",
+            relief="solid",
+            bd=1,
+            padx=10,
+            pady=3,
+            cursor="hand2",
+            command=self.on_cloud_download_selected,
+        ).pack(side="left", padx=4)
+
+        tk.Button(
+            top_list,
+            text="🗑️ حذف المحدد",
+            font=("Segoe UI", 9, "bold"),
+            bg="#FEE2E2",
+            fg="#B91C1C",
+            relief="flat",
+            padx=10,
+            pady=4,
+            cursor="hand2",
+            command=self.on_cloud_delete_selected,
+        ).pack(side="left", padx=4)
+
+        tree_wrap = tk.Frame(list_card, bg="#FFFFFF")
+        tree_wrap.pack(fill="both", expand=True)
+        self.cloud_tree = ttk.Treeview(tree_wrap, columns=("path", "type"), show="headings", height=11)
+        self.cloud_tree.heading("path", text="مسار الملف في السحابة", anchor="w")
+        self.cloud_tree.heading("type", text="النوع", anchor="center")
+        self.cloud_tree.column("path", width=860, anchor="w")
+        self.cloud_tree.column("type", width=120, anchor="center")
+        vsb = ttk.Scrollbar(tree_wrap, orient="vertical", command=self.cloud_tree.yview)
+        self.cloud_tree.configure(yscrollcommand=vsb.set)
+        self.cloud_tree.pack(side="left", fill="both", expand=True)
+        vsb.pack(side="right", fill="y")
+
+    def _toggle_hf_token_visibility(self):
+        self._hf_show_token = not self._hf_show_token
+        self.ent_hf_token.config(show="" if self._hf_show_token else "•")
+        self.btn_hf_eye.config(text="إخفاء" if self._hf_show_token else "إظهار")
+
+    def _get_hf_creds(self) -> tuple[str, str]:
+        return self.ent_hf_repo.get().strip(), self.ent_hf_token.get().strip()
+
+    def _set_cloud_status(self, text: str, level: str = "info"):
+        colors = {
+            "info": ("#EFF6FF", "#1D5B8A"),
+            "ok": ("#E6F4EA", "#0F766E"),
+            "warn": ("#FEF3C7", "#92400E"),
+            "err": ("#FEE2E2", "#B91C1C"),
+        }
+        bg, fg = colors.get(level, colors["info"])
+        self.lbl_cloud_status.config(text=text, bg=bg, fg=fg)
+
+    def _set_cloud_busy(self, busy: bool):
+        self.cloud_busy = busy
+        st = "disabled" if busy else "normal"
+        for btn in (self.btn_cloud_sync_up, self.btn_cloud_sync_down, self.btn_cloud_upload_any, self.btn_cloud_refresh, self.btn_hf_test):
+            btn.config(state=st)
+
+    def on_cloud_save_config(self):
+        repo_id, token = self._get_hf_creds()
+        saved_to = save_hf_config(repo_id, token)
+        self.cloud_cfg = {"repo_id": repo_id, "token": token}
+        self._set_cloud_status(f"✅ تم حفظ إعدادات الاتصال محلياً بنجاح.", "ok")
+        messagebox.showinfo("تم الحفظ", f"تم حفظ إعدادات Hugging Face بنجاح في:\n{saved_to}")
+
+    def on_cloud_test(self):
+        repo_id, token = self._get_hf_creds()
+        self._set_cloud_busy(True)
+        self._set_cloud_status("⏳ جاري فحص الاتصال بمستودع Hugging Face...", "info")
+
+        def worker():
+            ok, msg = hf_test_connection(repo_id, token)
+            self.after(0, lambda: self._on_cloud_test_done(ok, msg))
+
+        threading.Thread(target=worker, daemon=True).start()
+
+    def _on_cloud_test_done(self, ok: bool, msg: str):
+        self._set_cloud_busy(False)
+        self._set_cloud_status(("✅ " if ok else "❌ ") + msg, "ok" if ok else "err")
+        if ok:
+            messagebox.showinfo("نجاح الاتصال", msg)
+        else:
+            messagebox.showerror("فشل الاتصال", msg)
+
+    def on_cloud_upload_archive(self):
+        repo_id, token = self._get_hf_creds()
+        local_root = get_stats_root()
+        if not os.path.isdir(local_root):
+            messagebox.showwarning("المجلد غير موجود", f"لم يتم العثور على مجلد الإحصائيات:\n{local_root}")
+            return
+        if not messagebox.askyesno("تأكيد المزامنة", f"هل تريد رفع ومزامنة كل ملفات:\n{local_root}\nإلى المستودع:\n{repo_id}؟"):
+            return
+        save_hf_config(repo_id, token)
+        self._set_cloud_busy(True)
+        self._set_cloud_status("⏳ جاري رفع كامل مجلد الإحصائيات إلى السحابة...", "info")
+
+        def worker():
+            try:
+                cnt = hf_upload_archive(repo_id, token, local_root=local_root, progress_cb=lambda m: self.after(0, lambda msg=m: self._set_cloud_status("⏳ " + msg, "info")))
+                self.after(0, lambda: self._finish_cloud_op(True, f"تمت مزامنة ورفع {cnt} ملف إلى السحابة بنجاح.", refresh=True))
+            except Exception as exc:
+                self.after(0, lambda e=exc: self._finish_cloud_op(False, f"خطأ أثناء الرفع: {e}"))
+
+        threading.Thread(target=worker, daemon=True).start()
+
+    def on_cloud_download_archive(self):
+        repo_id, token = self._get_hf_creds()
+        local_root = get_stats_root()
+        if not messagebox.askyesno("تأكيد الاسترجاع", f"هل تريد تنزيل واسترجاع ملفات الأرشيف من:\n{repo_id}\nإلى المجلد المحلي:\n{local_root}؟"):
+            return
+        save_hf_config(repo_id, token)
+        self._set_cloud_busy(True)
+        self._set_cloud_status("⏳ جاري استرجاع الأرشيف من السحابة...", "info")
+
+        def worker():
+            try:
+                hf_download_archive(repo_id, token, local_root=local_root, progress_cb=lambda m: self.after(0, lambda msg=m: self._set_cloud_status("⏳ " + msg, "info")))
+                self.after(0, lambda: self._finish_cloud_op(True, "تم استرجاع الأرشيف السحابي إلى جهازك بنجاح.", refresh=False))
+                self.after(0, self.refresh_dashboard)
+                self.after(0, self.refresh_psycho_summary)
+                self.after(0, self.refresh_dss_dashboard)
+            except Exception as exc:
+                self.after(0, lambda e=exc: self._finish_cloud_op(False, f"خطأ أثناء الاسترجاع: {e}"))
+
+        threading.Thread(target=worker, daemon=True).start()
+
+    def on_cloud_upload_custom(self):
+        paths = filedialog.askopenfilenames(title="اختر أي ملف أو ملفات لأرشفتها في السحابة", filetypes=[("All Files", "*.*")])
+        if not paths:
+            return
+        repo_id, token = self._get_hf_creds()
+        folder = self.cmb_cloud_folder.get().strip() or "Autres"
+        save_hf_config(repo_id, token)
+        self._set_cloud_busy(True)
+        self._set_cloud_status(f"⏳ جاري رفع {len(paths)} ملف إلى {folder}/ ...", "info")
+
+        def worker():
+            try:
+                uploaded = []
+                for p in paths:
+                    dest = hf_upload_custom_file(repo_id, token, p, remote_folder=folder)
+                    uploaded.append(dest)
+                self.after(0, lambda: self._finish_cloud_op(True, f"تم رفع {len(uploaded)} ملف بنجاح إلى مجلد {folder}/ في السحابة.", refresh=True))
+            except Exception as exc:
+                self.after(0, lambda e=exc: self._finish_cloud_op(False, f"خطأ أثناء رفع الملف: {e}"))
+
+        threading.Thread(target=worker, daemon=True).start()
+
+    def on_cloud_refresh_list(self):
+        repo_id, token = self._get_hf_creds()
+        self._set_cloud_busy(True)
+        self._set_cloud_status("⏳ جاري جلب قائمة الملفات من السحابة...", "info")
+
+        def worker():
+            try:
+                files = hf_list_cloud_files(repo_id, token)
+                self.after(0, lambda: self._populate_cloud_tree(files))
+            except Exception as exc:
+                self.after(0, lambda e=exc: self._finish_cloud_op(False, f"تعذّر جلب قائمة الملفات: {e}"))
+
+        threading.Thread(target=worker, daemon=True).start()
+
+    def _populate_cloud_tree(self, files: list[str]):
+        self.cloud_files_all = files
+        self._filter_cloud_tree()
+        self._set_cloud_busy(False)
+        self._set_cloud_status(f"✅ تم تحميل قائمة الملفات السحابية ({len(files)} ملف).", "ok")
+
+    def _filter_cloud_tree(self):
+        q = self.ent_cloud_search.get().strip().lower()
+        for item in self.cloud_tree.get_children():
+            self.cloud_tree.delete(item)
+        for fp in self.cloud_files_all:
+            if q and q not in fp.lower():
+                continue
+            ext = os.path.splitext(fp)[1].upper().lstrip(".") or "FILE"
+            self.cloud_tree.insert("", "end", values=(fp, ext))
+
+    def on_cloud_download_selected(self):
+        sel = self.cloud_tree.selection()
+        if not sel:
+            messagebox.showinfo("تنبيه", "اختر ملفاً من القائمة أولاً.")
+            return
+        repo_path = self.cloud_tree.item(sel[0], "values")[0]
+        dest = filedialog.asksaveasfilename(
+            title="اختر مكان حفظ الملف",
+            initialfile=os.path.basename(repo_path),
+            filetypes=[("All Files", "*.*")],
+        )
+        if not dest:
+            return
+        repo_id, token = self._get_hf_creds()
+        self._set_cloud_busy(True)
+        self._set_cloud_status(f"⏳ جاري تحميل {os.path.basename(repo_path)} ...", "info")
+
+        def worker():
+            try:
+                hf_download_single(repo_id, token, repo_path, dest)
+                self.after(0, lambda: self._finish_cloud_op(True, f"تم تحميل الملف بنجاح إلى:\n{dest}", refresh=False))
+            except Exception as exc:
+                self.after(0, lambda e=exc: self._finish_cloud_op(False, f"تعذّر تحميل الملف: {e}"))
+
+        threading.Thread(target=worker, daemon=True).start()
+
+    def on_cloud_delete_selected(self):
+        sel = self.cloud_tree.selection()
+        if not sel:
+            messagebox.showinfo("تنبيه", "اختر ملفاً من القائمة أولاً.")
+            return
+        repo_path = self.cloud_tree.item(sel[0], "values")[0]
+        if not messagebox.askyesno("تأكيد الحذف", f"هل تريد حذف الملف من السحابة نهائياً؟\n\n{repo_path}"):
+            return
+        repo_id, token = self._get_hf_creds()
+        self._set_cloud_busy(True)
+        self._set_cloud_status(f"⏳ جاري حذف {os.path.basename(repo_path)} ...", "info")
+
+        def worker():
+            try:
+                hf_delete_single(repo_id, token, repo_path)
+                self.after(0, lambda: self._finish_cloud_op(True, f"تم حذف الملف من السحابة: {repo_path}", refresh=True))
+            except Exception as exc:
+                self.after(0, lambda e=exc: self._finish_cloud_op(False, f"تعذّر حذف الملف: {e}"))
+
+        threading.Thread(target=worker, daemon=True).start()
+
+    def _finish_cloud_op(self, ok: bool, msg: str, refresh: bool = False):
+        self._set_cloud_busy(False)
+        self._set_cloud_status(("✅ " if ok else "❌ ") + msg.replace("\n", " "), "ok" if ok else "err")
+        if ok:
+            messagebox.showinfo("الأرشيف السحابي", msg)
+            if refresh:
+                self.on_cloud_refresh_list()
+        else:
+            messagebox.showerror("الأرشيف السحابي", msg)
 
 
 if __name__ == "__main__":
