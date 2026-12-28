@@ -483,10 +483,12 @@ def _sum_dss_files(filepaths: List[str]) -> Dict[str, Dict[str, object]]:
                 raw_f = ws_f[coord].value
                 if isinstance(raw_f, str) and raw_f.strip().startswith("="):
                     continue
+                totals[sname].setdefault(coord, None)
                 val = ws_v[coord].value if ws_v[coord].value is not None else raw_f
                 num, is_err = _parse_int(val)
                 if not is_err and num > 0:
-                    totals[sname][coord] = totals[sname].get(coord, 0) + num
+                    prev = totals[sname][coord]
+                    totals[sname][coord] = (prev or 0) + num
         wb_v.close()
         wb_f.close()
     return totals
@@ -562,6 +564,22 @@ def save_and_aggregate_dss(
         raise ValueError("ملف DSS يحتوي على أخطاء ولا يمكن حفظه قبل تصحيحها.")
 
     base_dir = get_base_dss_dir(desktop_dir)
+
+    # حل مسار القالب تلقائياً دون إظهار أي نافذة اختيار ملف للمستخدم
+    if not template_filepath or not os.path.isfile(template_filepath):
+        import sys as _sys
+        _exe_dir = os.path.dirname(_sys.executable) if getattr(_sys, "frozen", False) else os.path.dirname(os.path.abspath(__file__))
+        _candidates = [
+            os.path.join(_exe_dir, DSS_TEMPLATE_NAME),
+            os.path.join(os.getcwd(), DSS_TEMPLATE_NAME),
+            os.path.join(base_dir, DSS_TEMPLATE_NAME),
+            source_filepath,
+        ]
+        for _cand in _candidates:
+            if _cand and os.path.isfile(_cand):
+                template_filepath = _cand
+                break
+
     year_safe = sanitize_name(res.annee)
     unit_safe = sanitize_name(res.structure)
     trim_safe = res.trimestre
@@ -647,7 +665,7 @@ def get_available_dss_years(desktop_dir: Optional[str] = None) -> List[str]:
     if not os.path.isdir(base_dir):
         return ["2026"]
     years = sorted(
-        [d for d in os.listdir(base_dir) if os.path.isdir(os.path.join(base_dir, d)) and re.fullmatch(r"20\d{2}", d)],
+        [d for d in os.listdir(base_dir) if os.path.isdir(os.path.join(base_dir, d)) and re.fullmatch(r"20\d{2}(?:[-_]20\d{2})?", d)],
         reverse=True,
     )
     return years or ["2026"]

@@ -1161,19 +1161,16 @@ class BilanApp(tk.Tk):
         if not valid_items:
             return
         if not os.path.isfile(self.dss_template_path):
-            # التحقق بجانب ملف الـ EXE أو المجلد الحالي
+            # البحث الصامت عن القالب بجانب الـ EXE أو المجلد الحالي (وإلا سيستخدم save_and_aggregate_dss الملف نفسه كقالب تلقائياً)
             exe_dir = os.path.dirname(sys.executable) if getattr(sys, "frozen", False) else os.path.dirname(os.path.abspath(__file__))
-            alt_tpl = os.path.join(exe_dir, DSS_TEMPLATE_NAME)
-            if os.path.isfile(alt_tpl):
-                self.dss_template_path = alt_tpl
-            else:
-                picked = filedialog.askopenfilename(
-                    title="اختر ملف قالب DSS الفارغ (BILAN_DSS_ACTIVITES_TEMPLATE.xlsx)",
-                    filetypes=[("Excel Files", "*.xlsx")],
-                )
-                if not picked:
-                    return
-                self.dss_template_path = picked
+            for alt_tpl in (
+                os.path.join(exe_dir, DSS_TEMPLATE_NAME),
+                os.path.join(os.getcwd(), DSS_TEMPLATE_NAME),
+                os.path.join(get_base_dss_dir(), DSS_TEMPLATE_NAME),
+            ):
+                if os.path.isfile(alt_tpl):
+                    self.dss_template_path = alt_tpl
+                    break
         ok = messagebox.askyesno(
             "تأكيد الحفظ",
             f"هل تريد حفظ {len(valid_items)} ملفاً سليماً وتحديث ملفات ANNUEL و EPSP Batna (4 فصول)؟",
