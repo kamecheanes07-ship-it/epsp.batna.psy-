@@ -544,22 +544,108 @@ def _sanitize_folder_name(name: str) -> str:
     return re.sub(r'\s+', ' ', s)
 
 
-def get_target_paths(res: ValidationResult, desktop_dir: Optional[str] = None) -> Dict[str, str]:
+UDS_ROOT_FOLDER = "Bilan UDS"
+UDS_UNITS_SUBFOLDER = "Bilan UDS"
+_NON_UDS_TOP_FOLDERS = (
+    UDS_ROOT_FOLDER,
+    "ACIVITE DE CONSULTATION PSYCHOLOGIQUE",
+    "BILAN DES ACTIVITES DSS",
+)
+
+
+def _merge_move_dir(src_dir: str, dst_dir: str) -> None:
+    """ينقل محتوى src_dir إلى dst_dir بأمان دون فقدان أي ملف ثم يحذف المجلد القديم إذا فرغ."""
+    if not os.path.isdir(src_dir):
+        return
+    os.makedirs(dst_dir, exist_ok=True)
+    for item in list(os.listdir(src_dir)):
+        s_path = os.path.join(src_dir, item)
+        d_path = os.path.join(dst_dir, item)
+        if os.path.isdir(s_path):
+            _merge_move_dir(s_path, d_path)
+        else:
+            if not os.path.exists(d_path):
+                shutil.move(s_path, d_path)
+            else:
+                # احتفظ بالملف الأحدث إذا كانا مختلفين
+                try:
+                    if os.path.getmtime(s_path) > os.path.getmtime(d_path):
+                        os.replace(s_path, d_path)
+                    else:
+                        os.remove(s_path)
+                except OSError:
+                    pass
+    try:
+        if not os.listdir(src_dir):
+            os.rmdir(src_dir)
+    except OSError:
+        pass
+
+
+def get_uds_dirs(desktop_dir: Optional[str] = None) -> Dict[str, str]:
     if desktop_dir is None:
         desktop_dir = os.path.join(os.path.expanduser("~"), "Desktop")
-    base_dir = os.path.join(desktop_dir, "cordinatrice statistics")
+    root_stats_dir = os.path.join(desktop_dir, "cordinatrice statistics")
+    uds_root_dir = os.path.join(root_stats_dir, UDS_ROOT_FOLDER)
+    uds_units_dir = os.path.join(uds_root_dir, UDS_UNITS_SUBFOLDER)
+    epsp_root_dir = os.path.join(uds_root_dir, "EPSP Batna")
+    return {
+        "root_stats_dir": root_stats_dir,
+        "uds_root_dir": uds_root_dir,
+        "uds_units_dir": uds_units_dir,
+        "epsp_root_dir": epsp_root_dir,
+    }
+
+
+def migrate_legacy_uds_folders(desktop_dir: Optional[str] = None) -> int:
+    """ينقل تلقائياً مجلدات UDS و EPSP Batna القديمة من جذر cordinatrice statistics إلى الهيكل الجديد:
+    cordinatrice statistics/Bilan UDS/EPSP Batna/...
+    cordinatrice statistics/Bilan UDS/Bilan UDS/<UDS>/...
+    دون لمس مجلدي Psychologie و DSS.
+    """
+    dirs = get_uds_dirs(desktop_dir)
+    root_stats_dir = dirs["root_stats_dir"]
+    if not os.path.isdir(root_stats_dir):
+        return 0
+    valid_clean = {_sanitize_folder_name(u).lower() for u in VALID_UDS_LIST}
+    moved = 0
+    for entry in list(os.listdir(root_stats_dir)):
+        if entry in _NON_UDS_TOP_FOLDERS:
+            continue
+        src_path = os.path.join(root_stats_dir, entry)
+        if not os.path.isdir(src_path):
+            continue
+        if entry == "EPSP Batna":
+            _merge_move_dir(src_path, dirs["epsp_root_dir"])
+            moved += 1
+        elif entry.lower().startswith("uds ") or entry.lower() in valid_clean:
+            dst_path = os.path.join(dirs["uds_units_dir"], entry)
+            _merge_move_dir(src_path, dst_path)
+            moved += 1
+    return moved
+
+
+def get_target_paths(res: ValidationResult, desktop_dir: Optional[str] = None) -> Dict[str, str]:
+    migrate_legacy_uds_folders(desktop_dir)
+    dirs = get_uds_dirs(desktop_dir)
+    uds_root_dir = dirs["uds_root_dir"]
+    uds_units_dir = dirs["uds_units_dir"]
+    epsp_root_dir = dirs["epsp_root_dir"]
     uds_folder_name = _sanitize_folder_name(res.uds)
     annee_folder_name = _sanitize_folder_name(res.annee)
     trim_folder_name = _sanitize_folder_name(res.trimestre)
-    uds_year_dir = os.path.join(base_dir, uds_folder_name, annee_folder_name)
-    epsp_year_dir = os.path.join(base_dir, "EPSP Batna", annee_folder_name)
+    uds_year_dir = os.path.join(uds_units_dir, uds_folder_name, annee_folder_name)
+    epsp_year_dir = os.path.join(epsp_root_dir, annee_folder_name)
     dest_trim_file = os.path.join(
         uds_year_dir,
         trim_folder_name,
         f"BILAN_{uds_folder_name}_{annee_folder_name}_{trim_folder_name}.xlsx"
     )
     return {
-        "base_dir": base_dir,
+        "base_dir": uds_units_dir,
+        "uds_root_dir": uds_root_dir,
+        "uds_units_dir": uds_units_dir,
+        "epsp_root_dir": epsp_root_dir,
         "uds_year_dir": uds_year_dir,
         "epsp_year_dir": epsp_year_dir,
         "dest_trim_file": dest_trim_file,
@@ -1373,58 +1459,59 @@ def save_and_aggregate(
 
 
 def get_available_years(desktop_dir: Optional[str] = None) -> List[str]:
-    if desktop_dir is None:
-        desktop_dir = os.path.join(os.path.expanduser("~"), "Desktop")
-    base_dir = os.path.join(desktop_dir, "cordinatrice statistics")
-    if not os.path.isdir(base_dir):
+    migrate_legacy_uds_folders(desktop_dir)
+    dirs = get_uds_dirs(desktop_dir)
+    uds_units_dir = dirs["uds_units_dir"]
+    if not os.path.isdir(uds_units_dir):
         return ["2026-2027"]
     years = set()
-    for d in os.listdir(base_dir):
-        dp = os.path.join(base_dir, d)
+    for d in os.listdir(uds_units_dir):
+        dp = os.path.join(uds_units_dir, d)
         if os.path.isdir(dp):
             for y in os.listdir(dp):
-                if os.path.isdir(os.path.join(dp, y)):
+                if os.path.isdir(os.path.join(dp, y)) and re.fullmatch(r"20\d{2}-20\d{2}", y):
                     years.add(y)
     return sorted(years, reverse=True) if years else ["2026-2027"]
 
 
 def get_uds_dashboard_status(annee: str, desktop_dir: Optional[str] = None) -> List[Dict[str, str]]:
     """يرجع حالة استلام الفصول الثلاثة والسنوي لكل وحدة من الوحدات الـ 14."""
-    if desktop_dir is None:
-        desktop_dir = os.path.join(os.path.expanduser("~"), "Desktop")
-    base_dir = os.path.join(desktop_dir, "cordinatrice statistics")
+    migrate_legacy_uds_folders(desktop_dir)
+    dirs = get_uds_dirs(desktop_dir)
+    uds_units_dir = dirs["uds_units_dir"]
     annee_clean = _sanitize_folder_name(annee)
     rows = []
     for uds in VALID_UDS_LIST:
         uds_clean = _sanitize_folder_name(uds)
         row = {"uds": uds}
         for sub in ["1ER TRIMESTRE", "2EME TRIMESTRE", "3EME TRIMESTRE", "ANNUEL"]:
-            folder = os.path.join(base_dir, uds_clean, annee_clean, sub)
+            folder = os.path.join(uds_units_dir, uds_clean, annee_clean, sub)
             has_file = bool(_find_first_xlsx_in_dir(folder))
             row[sub] = "✅ مستلم" if has_file else "⏳ منتظر"
         rows.append(row)
     return rows
 
+
 def rebuild_all_aggregates(
     template_filepath: str,
     desktop_dir: Optional[str] = None,
 ) -> Dict[str, int]:
-    """يعيد توليد كل ملفات ANNUEL و EPSP Batna المجمّعة تلقائياً من الأرشيف الموجود دون لمس أي ملف أصلي."""
-    if desktop_dir is None:
-        desktop_dir = os.path.join(os.path.expanduser("~"), "Desktop")
-    base_dir = os.path.join(desktop_dir, "cordinatrice statistics")
-    if not os.path.isdir(base_dir):
+    """ينقل المجلدات القديمة تلقائياً ويعيد توليد كل ملفات ANNUEL و EPSP Batna المجمّعة دون لمس أي ملف أصلي."""
+    migrate_legacy_uds_folders(desktop_dir)
+    dirs = get_uds_dirs(desktop_dir)
+    uds_units_dir = dirs["uds_units_dir"]
+    epsp_root_dir = dirs["epsp_root_dir"]
+    if not os.path.isdir(uds_units_dir):
         return {"uds_annuel": 0, "epsp_trim": 0, "epsp_annuel": 0, "years": 0}
 
     all_uds_dirs = [
-        d for d in sorted(os.listdir(base_dir))
-        if os.path.isdir(os.path.join(base_dir, d))
-        and d not in ("EPSP Batna", "ACIVITE DE CONSULTATION PSYCHOLOGIQUE", "BILAN DES ACTIVITES DSS")
+        d for d in sorted(os.listdir(uds_units_dir))
+        if os.path.isdir(os.path.join(uds_units_dir, d))
     ]
 
     years_set = set()
     for ud in all_uds_dirs:
-        ud_path = os.path.join(base_dir, ud)
+        ud_path = os.path.join(uds_units_dir, ud)
         for yr in os.listdir(ud_path):
             if os.path.isdir(os.path.join(ud_path, yr)) and re.fullmatch(r"20\d{2}-20\d{2}", yr):
                 years_set.add(yr)
@@ -1434,13 +1521,13 @@ def rebuild_all_aggregates(
     rebuilt_epsp_ann = 0
 
     for yr in sorted(years_set):
-        epsp_year_dir = os.path.join(base_dir, "EPSP Batna", yr)
+        epsp_year_dir = os.path.join(epsp_root_dir, yr)
         for sub in ["1ER TRIMESTRE", "2EME TRIMESTRE", "3EME TRIMESTRE", "ANNUEL"]:
             os.makedirs(os.path.join(epsp_year_dir, sub), exist_ok=True)
 
         # 1) إعادة توليد ANNUEL لكل وحدة من فصولها المؤرشفة
         for ud in all_uds_dirs:
-            uds_year_dir = os.path.join(base_dir, ud, yr)
+            uds_year_dir = os.path.join(uds_units_dir, ud, yr)
             if not os.path.isdir(uds_year_dir):
                 continue
             uds_trims = []
@@ -1450,8 +1537,6 @@ def rebuild_all_aggregates(
                 if f_list:
                     uds_trims.extend(f_list)
                     f_t = f_list[0]
-                else:
-                    f_t = None
                     try:
                         wb_m = openpyxl.load_workbook(f_t, data_only=True, read_only=True)
                         if SHEET_TROUBLE in wb_m.sheetnames:
@@ -1478,7 +1563,7 @@ def rebuild_all_aggregates(
         for t_sub in ["1ER TRIMESTRE", "2EME TRIMESTRE", "3EME TRIMESTRE"]:
             epsp_trim_sources = []
             for ud in all_uds_dirs:
-                epsp_trim_sources.extend(_find_all_xlsx_in_dir(os.path.join(base_dir, ud, yr, t_sub)))
+                epsp_trim_sources.extend(_find_all_xlsx_in_dir(os.path.join(uds_units_dir, ud, yr, t_sub)))
             if epsp_trim_sources:
                 epsp_trim_file = os.path.join(
                     epsp_year_dir, t_sub, f"BILAN_EPSP_Batna_{yr}_{t_sub}.xlsx"
@@ -1494,7 +1579,7 @@ def rebuild_all_aggregates(
         # 3) إعادة توليد EPSP Batna ANNUEL
         epsp_ann_sources = []
         for ud in all_uds_dirs:
-            f_a = _find_first_xlsx_in_dir(os.path.join(base_dir, ud, yr, "ANNUEL"))
+            f_a = _find_first_xlsx_in_dir(os.path.join(uds_units_dir, ud, yr, "ANNUEL"))
             if f_a:
                 epsp_ann_sources.append(f_a)
         if epsp_ann_sources:
