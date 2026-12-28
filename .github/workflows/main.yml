@@ -20,11 +20,11 @@ jobs:
       - name: Install dependencies
         run: |
           python -m pip install --upgrade pip
-          pip install openpyxl pyinstaller
+          pip install openpyxl pyinstaller huggingface_hub
 
       - name: Build Bilan_UDS_App.exe
         run: |
-          pyinstaller --noconfirm --onefile --windowed --name "Bilan_UDS_App" --add-data "BILAN uds 2026-2027 nouveau .xlsx;." app_gui.py
+          pyinstaller --noconfirm --onefile --windowed --name "Bilan_UDS_App" --add-data "BILAN uds 2026-2027 nouveau .xlsx;." --add-data "BILAN_DSS_ACTIVITES_TEMPLATE.xlsx;." --add-data "hf_config.json;." --hidden-import psychologie_manager --hidden-import dss_manager --hidden-import cloud_sync --hidden-import huggingface_hub app_gui.py
 
       - name: Upload EXE Artifact
         uses: actions/upload-artifact@v4
