@@ -1,0 +1,46 @@
+name: Build Windows EXE
+
+on:
+  push:
+    branches: [ main, master ]
+  workflow_dispatch:
+
+jobs:
+  build-exe:
+    runs-on: windows-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+
+      - name: Install dependencies
+        run: |
+          python -m pip install --upgrade pip
+          pip install openpyxl pyinstaller huggingface_hub
+
+      - name: Ensure hf_config.json exists
+        shell: pwsh
+        env:
+          HF_TOKEN: ${{ secrets.HF_TOKEN }}
+        run: |
+          if (-not (Test-Path "hf_config.json")) {
+            $cfg = @{
+              repo_id = "anesn-728/EPSP_Batna_psy_cor_statics"
+              token = "$env:HF_TOKEN"
+            } | ConvertTo-Json
+            Set-Content -Path "hf_config.json" -Value $cfg -Encoding UTF8
+          }
+
+      - name: Build Bilan_UDS_App.exe
+        run: |
+          pyinstaller --noconfirm --onefile --windowed --name "Bilan_UDS_App" --add-data "BILAN uds 2026-2027 nouveau .xlsx;." --add-data "BILAN_DSS_ACTIVITES_TEMPLATE.xlsx;." --add-data "hf_config.json;." --hidden-import psychologie_manager --hidden-import dss_manager --hidden-import cloud_sync --hidden-import huggingface_hub app_gui.py
+
+      - name: Upload EXE Artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: Bilan_UDS_App
+          path: dist/Bilan_UDS_App.exe
