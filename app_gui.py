@@ -1039,20 +1039,45 @@ class BilanApp(tk.Tk):
 
         try:
             last_out = None
-            for p, _r in valid_items:
-                last_out = save_and_aggregate_psycho(p)
+            saved_count = 0
+            total_created = 0
+            seen_keys = set()
+            for p, r in valid_items:
+                key = (r.annee, r.mois, r.etablissement)
+                existing = check_existing_psycho_save(r)
+                keep_both = False
+                if existing or key in seen_keys:
+                    cnt = existing["count"] if existing else 1
+                    ans = messagebox.askyesnocancel(
+                        "ملف مكرر لنفس الوحدة والشهر",
+                        f"يوجد بالفعل ملف ({cnt}) للوحدة:\n{r.etablissement}\nالشهر: {r.mois} — السنة: {r.annee}\n\n"
+                        "• نعم (Yes): الاحتفاظ بالملفين معاً وجمعهما (مع إنشاء ملف Total.xlsx)\n"
+                        "• لا (No): استبدال الملف القديم بالملف الجديد\n"
+                        "• إلغاء (Cancel): تخطي هذا الملف",
+                    )
+                    if ans is None:
+                        continue
+                    keep_both = bool(ans)
+                last_out = save_and_aggregate_psycho(p, keep_both=keep_both)
+                seen_keys.add(key)
+                saved_count += 1
+                if last_out.get("unit_total_file"):
+                    total_created += 1
 
             if last_out:
                 self.psycho_year_var.set(last_out["annee"])
             self.refresh_psycho_summary()
+            if saved_count > 0:
+                self._trigger_auto_cloud_sync("حفظ ملف Psychologie")
+            extra = f" (وتم إنشاء/تحديث {total_created} ملف Total)" if total_created else ""
             self.lbl_psycho_banner.config(
-                text=f"✅ تم حفظ {len(valid_items)} ملفاً وتحديث ملفات MENSUEL و GLOBAL و SEMESTRIEL بنجاح",
+                text=f"✅ تم حفظ {saved_count} ملفاً{extra} وتحديث MENSUEL و GLOBAL و SEMESTRIEL",
                 bg="#C6F6D5",
                 fg="#22543D",
             )
             messagebox.showinfo(
                 "تم الحفظ بنجاح",
-                f"تم حفظ {len(valid_items)} ملفاً وتحديث جميع المجاميع تلقائياً داخل:\n{get_base_psycho_dir()}",
+                f"تم حفظ {saved_count} ملفاً{extra} وتحديث جميع المجاميع تلقائياً داخل:\n{get_base_psycho_dir()}",
             )
         except PermissionError as exc:
             messagebox.showerror(
@@ -1338,21 +1363,45 @@ class BilanApp(tk.Tk):
             return
         try:
             last_yr = None
+            saved_count = 0
+            total_created = 0
+            seen_keys = set()
             for p, r in valid_items:
-                save_and_aggregate_dss(p, self.dss_template_path)
+                key = (r.annee, r.trimestre, r.structure)
+                existing = check_existing_dss_save(r)
+                keep_both = False
+                if existing or key in seen_keys:
+                    cnt = existing["count"] if existing else 1
+                    ans = messagebox.askyesnocancel(
+                        "ملف مكرر لنفس الوحدة والفصل",
+                        f"يوجد بالفعل ملف ({cnt}) للوحدة:\n{r.structure}\nالفصل: {r.trimestre} — السنة: {r.annee}\n\n"
+                        "• نعم (Yes): الاحتفاظ بالملفين معاً وجمعهما (مع إنشاء ملف Total.xlsx)\n"
+                        "• لا (No): استبدال الملف القديم بالملف الجديد\n"
+                        "• إلغاء (Cancel): تخطي هذا الملف",
+                    )
+                    if ans is None:
+                        continue
+                    keep_both = bool(ans)
+                out = save_and_aggregate_dss(p, self.dss_template_path, keep_both=keep_both)
+                seen_keys.add(key)
                 last_yr = r.annee
+                saved_count += 1
+                if out.get("trim_total_file"):
+                    total_created += 1
             if last_yr:
                 self.dss_year_var.set(last_yr)
             self.refresh_dss_dashboard()
-            self._trigger_auto_cloud_sync("حفظ ملف DSS")
+            if saved_count > 0:
+                self._trigger_auto_cloud_sync("حفظ ملف DSS")
+            extra = f" (وتم إنشاء/تحديث {total_created} ملف Total)" if total_created else ""
             self.lbl_dss_banner.config(
-                text=f"✅ تم حفظ {len(valid_items)} ملفاً وتحديث جميع مجاميع DSS بنجاح",
+                text=f"✅ تم حفظ {saved_count} ملفاً{extra} وتحديث جميع مجاميع DSS بنجاح",
                 bg="#C6F6D5",
                 fg="#22543D",
             )
             messagebox.showinfo(
                 "تم الحفظ بنجاح",
-                f"تم حفظ {len(valid_items)} ملفاً وتحديث جميع ملفات الفصول و ANNUEL داخل:\n{get_base_dss_dir()}",
+                f"تم حفظ {saved_count} ملفاً{extra} وتحديث جميع ملفات الفصول و ANNUEL داخل:\n{get_base_dss_dir()}",
             )
         except PermissionError as exc:
             messagebox.showerror("ملف مفتوح", f"أغلق جميع ملفات إكسل المفتوحة ثم أعد المحاولة.\n\n{exc}")

@@ -530,16 +530,41 @@ def _apply_meta_headers(updates: Dict[str, Dict[str, object]], struct: str, trim
     updates[SHEET_SUICIDE]["B7"] = annee
 
 
-def _find_first_xlsx(folder: str) -> Optional[str]:
+def _is_total_filename(fn: str) -> bool:
+    low = fn.lower()
+    return low.endswith(" total.xlsx") or low.endswith("_total.xlsx")
+
+
+def _find_all_xlsx(folder: str, include_total: bool = False) -> List[str]:
     if not os.path.isdir(folder):
-        return None
-    for fn in sorted(os.listdir(folder)):
-        if fn.lower().endswith(".xlsx") and not fn.startswith("~$"):
-            return os.path.join(folder, fn)
-    return None
+        return []
+    out: List[str] = []
+    for f in sorted(os.listdir(folder)):
+        if not f.lower().endswith(".xlsx") or f.startswith("~$"):
+            continue
+        if not include_total and _is_total_filename(f):
+            continue
+        out.append(os.path.join(folder, f))
+    return out
 
 
-def check_existing_dss_save(res: DssValidationResult, desktop_dir: Optional[str] = None) -> Optional[Dict[str, str]]:
+def _find_first_xlsx(folder: str) -> Optional[str]:
+    files = _find_all_xlsx(folder, include_total=False)
+    return files[0] if files else None
+
+
+def _unique_dest_path(folder: str, base_name: str) -> str:
+    stem, ext = os.path.splitext(base_name)
+    candidate = os.path.join(folder, f"{stem}{ext}")
+    if not os.path.exists(candidate):
+        return candidate
+    idx = 2
+    while os.path.exists(os.path.join(folder, f"{stem}_{idx}{ext}")):
+        idx += 1
+    return os.path.join(folder, f"{stem}_{idx}{ext}")
+
+
+def check_existing_dss_save(res: DssValidationResult, desktop_dir: Optional[str] = None) -> Optional[Dict[str, Any]]:
     if not res.structure or not res.trimestre or not res.annee:
         return None
     t_dir = os.path.join(
@@ -548,10 +573,11 @@ def check_existing_dss_save(res: DssValidationResult, desktop_dir: Optional[str]
         sanitize_name(res.structure),
         res.trimestre,
     )
-    existing = _find_first_xlsx(t_dir)
-    if existing:
+    files = _find_all_xlsx(t_dir, include_total=False)
+    if files:
+        existing = files[0]
         mtime = datetime.datetime.fromtimestamp(os.path.getmtime(existing)).strftime("%Y-%m-%d %H:%M")
-        return {"path": existing, "modified_at": mtime}
+        return {"path": existing, "modified_at": mtime, "count": len(files)}
     return None
 
 
@@ -559,6 +585,7 @@ def save_and_aggregate_dss(
     source_filepath: str,
     template_filepath: str,
     desktop_dir: Optional[str] = None,
+    keep_both: bool = False,
 ) -> Dict[str, Any]:
     """
     الهيكل المطلوب:
@@ -610,22 +637,41 @@ def save_and_aggregate_dss(
         os.makedirs(os.path.join(unit_dir, sub), exist_ok=True)
     os.makedirs(global_annuel_dir, exist_ok=True)
 
-    # حفظ الملف الأصلي داخل <السنة>/<الوحدة>/<الفصل>
+    # حفظ الملف الأصلي داخل <السنة>/<الوحدة>/<الفصل> مع دعم حفظ ملفين أو أكثر
     trim_dir = os.path.join(unit_dir, trim_safe)
-    dest_file = os.path.join(trim_dir, f"BILAN_DSS_{unit_safe}_{year_safe}_{trim_safe}.xlsx")
-    for fn in os.listdir(trim_dir):
-        if fn.lower().endswith(".xlsx") and not fn.startswith("~$"):
-            old_fp = os.path.join(trim_dir, fn)
-            if os.path.abspath(old_fp) != os.path.abspath(dest_file):
-                os.remove(old_fp)
+    total_trim_file = os.path.join(trim_dir, f"{unit_safe} Total.xlsx")
+    if keep_both:
+        dest_file = _unique_dest_path(trim_dir, f"BILAN_DSS_{unit_safe}_{year_safe}_{trim_safe}.xlsx")
+    else:
+        dest_file = os.path.join(trim_dir, f"BILAN_DSS_{unit_safe}_{year_safe}_{trim_safe}.xlsx")
+        for fn in os.listdir(trim_dir):
+            if fn.lower().endswith(".xlsx") and not fn.startswith("~$"):
+                old_fp = os.path.join(trim_dir, fn)
+                if os.path.abspath(old_fp) != os.path.abspath(dest_file):
+                    try:
+                        os.remove(old_fp)
+                    except OSError:
+                        pass
     shutil.copy2(source_filepath, dest_file)
 
-    # 1. إعادة حساب ANNUEL الخاص بالوحدة (مجموع الفصول 1 + 2 + 3 + 4 للوحدة)
+    # إذا وُجد ملفان أو أكثر لنفس الوحدة في نفس الفصل -> إنشاء ملف <اسم الوحدة> Total.xlsx
+    trim_raw_files = _find_all_xlsx(trim_dir, include_total=False)
+    created_trim_total = None
+    if len(trim_raw_files) >= 2:
+        t_updates = _sum_dss_files(trim_raw_files)
+        _apply_meta_headers(t_updates, res.structure, trim_safe, res.annee)
+        _write_dss_preserving_template(template_filepath, total_trim_file, t_updates)
+        created_trim_total = total_trim_file
+    elif os.path.isfile(total_trim_file):
+        try:
+            os.remove(total_trim_file)
+        except OSError:
+            pass
+
+    # 1. إعادة حساب ANNUEL الخاص بالوحدة (مجموع كل الملفات غير Total عبر الفصول 1..4 بدون ازدواجية)
     unit_trim_files = []
     for t_sub in TRIMESTRES_DSS:
-        f_t = _find_first_xlsx(os.path.join(unit_dir, t_sub))
-        if f_t:
-            unit_trim_files.append(f_t)
+        unit_trim_files.extend(_find_all_xlsx(os.path.join(unit_dir, t_sub), include_total=False))
     unit_annuel_file = os.path.join(unit_dir, "ANNUEL", f"BILAN_DSS_{unit_safe}_{year_safe}_ANNUEL.xlsx")
     if unit_trim_files:
         u_updates = _sum_dss_files(unit_trim_files)
@@ -643,9 +689,7 @@ def save_and_aggregate_dss(
     for t_sub in TRIMESTRES_DSS:
         sources = []
         for ud in all_units:
-            f_u = _find_first_xlsx(os.path.join(year_dir, ud, t_sub))
-            if f_u:
-                sources.append(f_u)
+            sources.extend(_find_all_xlsx(os.path.join(year_dir, ud, t_sub), include_total=False))
         if sources:
             t_out_dir = os.path.join(global_annuel_dir, t_sub)
             os.makedirs(t_out_dir, exist_ok=True)
@@ -675,6 +719,8 @@ def save_and_aggregate_dss(
         "epsp_annuel_file": epsp_ann_file,
         "unit_trims_count": len(unit_trim_files),
         "units_in_annuel": len(epsp_ann_sources),
+        "trim_total_file": created_trim_total,
+        "trim_files_count": len(trim_raw_files),
     }
 
 

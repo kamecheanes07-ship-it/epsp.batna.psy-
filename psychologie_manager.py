@@ -283,6 +283,35 @@ def validate_psycho_file(file_path: str) -> PsychoRecord:
     return rec
 
 
+def _is_total_psycho_name(fn: str) -> bool:
+    low = fn.lower()
+    return low.endswith(" total.xlsx") or low.endswith("_total.xlsx")
+
+
+def _find_all_psycho_xlsx(folder: str, include_total: bool = False) -> list[str]:
+    if not os.path.isdir(folder):
+        return []
+    out: list[str] = []
+    for f in sorted(os.listdir(folder)):
+        if not f.lower().endswith(".xlsx") or f.startswith("~$"):
+            continue
+        if not include_total and _is_total_psycho_name(f):
+            continue
+        out.append(os.path.join(folder, f))
+    return out
+
+
+def _unique_psycho_dest(folder: str, base_name: str) -> str:
+    stem, ext = os.path.splitext(base_name)
+    cand = os.path.join(folder, f"{stem}{ext}")
+    if not os.path.exists(cand):
+        return cand
+    idx = 2
+    while os.path.exists(os.path.join(folder, f"{stem}_{idx}{ext}")):
+        idx += 1
+    return os.path.join(folder, f"{stem}_{idx}{ext}")
+
+
 def check_existing_psycho_save(rec: PsychoRecord, custom_desktop: str | None = None) -> dict[str, Any] | None:
     if not rec.annee or not rec.mois or not rec.etablissement:
         return None
@@ -293,14 +322,12 @@ def check_existing_psycho_save(rec: PsychoRecord, custom_desktop: str | None = N
         sanitize_folder_name(rec.mois),
         sanitize_folder_name(rec.etablissement),
     )
-    if not os.path.isdir(unit_dir):
-        return None
-    files = [f for f in os.listdir(unit_dir) if f.lower().endswith(".xlsx")]
+    files = _find_all_psycho_xlsx(unit_dir, include_total=False)
     if not files:
         return None
-    first = os.path.join(unit_dir, files[0])
+    first = files[0]
     mtime = datetime.datetime.fromtimestamp(os.path.getmtime(first)).strftime("%Y-%m-%d %H:%M")
-    return {"folder": unit_dir, "filename": files[0], "modified_at": mtime}
+    return {"folder": unit_dir, "filename": os.path.basename(first), "modified_at": mtime, "count": len(files)}
 
 
 def _collect_unit_totals(year_dir: str, months_filter: set[str] | None = None) -> dict[str, dict[str, int]]:
@@ -324,25 +351,21 @@ def _collect_unit_totals(year_dir: str, months_filter: set[str] | None = None) -
             unit_path = os.path.join(month_path, unit_name)
             if not os.path.isdir(unit_path):
                 continue
-            xlsx_files = sorted(
-                [os.path.join(unit_path, f) for f in os.listdir(unit_path) if f.lower().endswith(".xlsx") and not f.startswith("~$")],
-                key=os.path.getmtime,
-                reverse=True,
-            )
+            xlsx_files = _find_all_psycho_xlsx(unit_path, include_total=False)
             if not xlsx_files:
                 continue
-            # نأخذ آخر ملف مرسل للوحدة في ذلك الشهر
-            rec = validate_psycho_file(xlsx_files[0])
-            if not rec.etablissement:
-                rec.etablissement = unit_name
-            if rec.etablissement not in totals:
-                totals[rec.etablissement] = {k: 0 for k in METRIC_KEYS}
-            totals[rec.etablissement]["enfant"] += rec.enfant
-            totals[rec.etablissement]["adulte"] += rec.adulte
-            totals[rec.etablissement]["entretient"] += rec.entretient
-            totals[rec.etablissement]["relaxation"] += rec.relaxation
-            totals[rec.etablissement]["tests"] += rec.tests
-            totals[rec.etablissement]["orientation"] += rec.orientation
+            # نجمع جميع الملفات الموجودة للوحدة في ذلك الشهر (مع تجاهل Total.xlsx لمنع الازدواجية)
+            for xf in xlsx_files:
+                rec = validate_psycho_file(xf)
+                etab = rec.etablissement or unit_name
+                if etab not in totals:
+                    totals[etab] = {k: 0 for k in METRIC_KEYS}
+                totals[etab]["enfant"] += rec.enfant
+                totals[etab]["adulte"] += rec.adulte
+                totals[etab]["entretient"] += rec.entretient
+                totals[etab]["relaxation"] += rec.relaxation
+                totals[etab]["tests"] += rec.tests
+                totals[etab]["orientation"] += rec.orientation
 
     return totals
 
@@ -535,6 +558,7 @@ def _write_global_workbook(
 def save_and_aggregate_psycho(
     file_path: str,
     custom_desktop: str | None = None,
+    keep_both: bool = False,
 ) -> dict[str, Any]:
     """يحفظ الملف المرسل في المسار الصحيح ويعيد حساب ملفات GLOBAL و SEMESTRIEL تلقائياً."""
     rec = validate_psycho_file(file_path)
@@ -560,16 +584,35 @@ def save_and_aggregate_psycho(
     for d in (unit_dir, mensuel_global_dir, s1_dir, s2_dir, sem_global_dir):
         os.makedirs(d, exist_ok=True)
 
-    # استبدال أي ملف قديم لنفس الوحدة في نفس الشهر وحفظ الملف الجديد
-    for existing in os.listdir(unit_dir):
-        if existing.lower().endswith(".xlsx"):
-            try:
-                os.remove(os.path.join(unit_dir, existing))
-            except OSError:
-                pass
-
-    dest_file = os.path.join(unit_dir, os.path.basename(file_path))
+    total_unit_file = os.path.join(unit_dir, f"{unit_safe} Total.xlsx")
+    if keep_both:
+        dest_file = _unique_psycho_dest(unit_dir, os.path.basename(file_path))
+    else:
+        for existing in os.listdir(unit_dir):
+            if existing.lower().endswith(".xlsx"):
+                try:
+                    os.remove(os.path.join(unit_dir, existing))
+                except OSError:
+                    pass
+        dest_file = os.path.join(unit_dir, os.path.basename(file_path))
     shutil.copy2(file_path, dest_file)
+
+    # إذا وُجد ملفان أو أكثر لنفس الوحدة في نفس الشهر -> إنشاء <اسم الوحدة> Total.xlsx
+    unit_raw_files = _find_all_psycho_xlsx(unit_dir, include_total=False)
+    created_unit_total = None
+    if len(unit_raw_files) >= 2:
+        u_sum = {k: 0 for k in METRIC_KEYS}
+        for xf in unit_raw_files:
+            r_x = validate_psycho_file(xf)
+            for k in METRIC_KEYS:
+                u_sum[k] += int(getattr(r_x, k, 0) or 0)
+        _write_global_workbook(total_unit_file, f"{rec.mois} - TOTAL", rec.annee, {rec.etablissement: u_sum})
+        created_unit_total = total_unit_file
+    elif os.path.isfile(total_unit_file):
+        try:
+            os.remove(total_unit_file)
+        except OSError:
+            pass
 
     # 1. تحديث ملف الشهر (كل الوحدات في هذا الشهر + TOTAL)
     month_totals = _collect_unit_totals(year_dir, months_filter={rec.mois})
@@ -605,6 +648,8 @@ def save_and_aggregate_psycho(
         "annee": rec.annee,
         "mois": rec.mois,
         "etablissement": rec.etablissement,
+        "unit_total_file": created_unit_total,
+        "unit_files_count": len(unit_raw_files),
     }
 
 
