@@ -6,6 +6,24 @@
 
 from __future__ import annotations
 
+import os
+os.environ["HF_HUB_DISABLE_PROGRESS_BARS"] = "1"
+
+import sys as _sys_guard
+class _NullStream:
+    def write(self, _s):
+        return 0
+    def flush(self):
+        pass
+    def isatty(self):
+        return False
+
+if _sys_guard.stdout is None:
+    _sys_guard.stdout = _NullStream()
+if _sys_guard.stderr is None:
+    _sys_guard.stderr = _NullStream()
+
+
 import json
 import os
 import shutil
@@ -83,8 +101,18 @@ def save_hf_config(repo_id: str, token: str) -> str:
 
 
 def _require_hf():
+    os.environ["HF_HUB_DISABLE_PROGRESS_BARS"] = "1"
+    if sys.stdout is None:
+        sys.stdout = _NullStream()
+    if sys.stderr is None:
+        sys.stderr = _NullStream()
     try:
         from huggingface_hub import HfApi, hf_hub_download, snapshot_download
+        try:
+            from huggingface_hub.utils import disable_progress_bars
+            disable_progress_bars()
+        except Exception:
+            pass
         return HfApi, hf_hub_download, snapshot_download
     except ImportError as exc:
         raise RuntimeError(

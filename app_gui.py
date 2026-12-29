@@ -7,8 +7,22 @@
 3. لوحة متابعة الوحدات الـ 14 (1ER / 2EME / 3EME / ANNUEL).
 """
 
-import os
 import sys
+import os
+os.environ.setdefault("HF_HUB_DISABLE_PROGRESS_BARS", "1")
+
+class _NullStream:
+    def write(self, _s):
+        return 0
+    def flush(self):
+        pass
+    def isatty(self):
+        return False
+
+if sys.stdout is None:
+    sys.stdout = _NullStream()
+if sys.stderr is None:
+    sys.stderr = _NullStream()
 import subprocess
 import threading
 import tkinter as tk
@@ -629,7 +643,15 @@ class BilanApp(tk.Tk):
         valid_items = [(p, r) for p, r in self.batch_results if r.is_valid]
         if not valid_items:
             return
-        has_dup = any(check_existing_save(r) is not None for _p, r in valid_items)
+        seen_keys = set()
+        has_intra_dup = False
+        for _p, r in valid_items:
+            k = (r.uds, r.annee, r.trimestre)
+            if k in seen_keys:
+                has_intra_dup = True
+                break
+            seen_keys.add(k)
+        has_dup = has_intra_dup or any(check_existing_save(r) is not None for _p, r in valid_items)
         add_alongside = False
         if has_dup:
             ans = messagebox.askyesnocancel(

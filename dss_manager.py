@@ -459,6 +459,13 @@ def _write_dss_preserving_template(
             for item in zin.infolist():
                 if item.filename == "xl/sharedStrings.xml":
                     zout.writestr(item, new_ss_bytes)
+                elif item.filename == "xl/workbook.xml":
+                    wb_t = zin.read(item.filename).decode("utf-8", errors="ignore")
+                    if "<calcPr" in wb_t:
+                        wb_t = re.sub(r"<calcPr[^>]*/?>", '<calcPr calcId="191029" fullCalcOnLoad="1" forceFullCalc="1"/>', wb_t, count=1)
+                    else:
+                        wb_t = wb_t.replace("</workbook>", '<calcPr calcId="191029" fullCalcOnLoad="1" forceFullCalc="1"/></workbook>', 1)
+                    zout.writestr(item, wb_t.encode("utf-8"))
                 elif item.filename in modified_sheets:
                     zout.writestr(item, modified_sheets[item.filename])
                 else:

@@ -713,6 +713,27 @@ def _preserve_root_namespaces(original_xml: bytes, serialized_xml: bytes) -> byt
     return ser_text.encode("utf-8")
 
 
+def _force_full_calc_workbook_xml(wb_xml_bytes: bytes) -> bytes:
+    """يُجبر إكسل على إعادة حساب جميع الدوال والمعادلات فوراً عند فتح الملف."""
+    text = wb_xml_bytes.decode("utf-8", errors="ignore")
+    if "<calcPr" in text:
+        def _upd(m: re.Match) -> str:
+            tag = m.group(0)
+            if "fullCalcOnLoad=" not in tag:
+                tag = tag[:-2] + ' fullCalcOnLoad="1"/>' if tag.endswith("/>") else tag[:-1] + ' fullCalcOnLoad="1">'
+            else:
+                tag = re.sub(r'fullCalcOnLoad="[^"]*"', 'fullCalcOnLoad="1"', tag)
+            if "forceFullCalc=" not in tag:
+                tag = tag[:-2] + ' forceFullCalc="1"/>' if tag.endswith("/>") else tag[:-1] + ' forceFullCalc="1">'
+            else:
+                tag = re.sub(r'forceFullCalc="[^"]*"', 'forceFullCalc="1"', tag)
+            return tag
+        text = re.sub(r"<calcPr[^>]*/?>", _upd, text, count=1)
+    else:
+        text = text.replace("</workbook>", '<calcPr calcId="191029" fullCalcOnLoad="1" forceFullCalc="1"/></workbook>', 1)
+    return text.encode("utf-8")
+
+
 def _write_cells_preserving_template(
     template_path: str,
     output_path: str,
@@ -981,6 +1002,57 @@ def _write_cells_preserving_template(
                     if md and max_row_written > int(md.group(3)):
                         dim_el.set("ref", f"{md.group(1)}:{md.group(2)}{max_row_written}")
 
+            # إعادة حساب القيم المخزّنة (cached <v>) لجميع خلايا المجاميع والنسب المئوية وإزالة أي #DIV/0! قديم
+            if sname in (SHEET_TROUBLE, SHEET_ORIENTE):
+                def _get_num_from_row(r_el: ET.Element, col_l: str, r_n: int) -> float:
+                    coord_t = f"{col_l}{r_n}"
+                    for ce in r_el.findall(f"{{{NS_MAIN}}}c"):
+                        if ce.get("r") == coord_t:
+                            ve = ce.find(f"{{{NS_MAIN}}}v")
+                            if ve is not None and ve.text not in (None, ""):
+                                try:
+                                    return float(ve.text)
+                                except ValueError:
+                                    return 0.0
+                            return 0.0
+                    return 0.0
+
+                def _set_cached_v(r_el: ET.Element, col_l: str, r_n: int, val_num: float, is_pct: bool = False) -> None:
+                    coord_t = f"{col_l}{r_n}"
+                    for ce in r_el.findall(f"{{{NS_MAIN}}}c"):
+                        if ce.get("r") == coord_t:
+                            if ce.get("t") in ("e", "str"):
+                                del ce.attrib["t"]
+                            ve = ce.find(f"{{{NS_MAIN}}}v")
+                            if ve is None:
+                                ve = ET.SubElement(ce, f"{{{NS_MAIN}}}v")
+                            if is_pct:
+                                ve.text = f"{val_num:.10g}"
+                            else:
+                                ve.text = str(int(val_num) if float(val_num).is_integer() else round(val_num, 4))
+                            return
+
+                if sname == SHEET_TROUBLE:
+                    for r_n, r_el in row_map.items():
+                        if 19 <= r_n <= 41:
+                            h_val = sum(_get_num_from_row(r_el, c, r_n) for c in ("D", "E", "F", "G"))
+                            m_val = sum(_get_num_from_row(r_el, c, r_n) for c in ("I", "J", "K", "L"))
+                            r_val = sum(_get_num_from_row(r_el, c, r_n) for c in ("N", "O", "P", "Q"))
+                            s_val = (r_val / (m_val + h_val) * 100.0) if (m_val + h_val) > 0 else 0.0
+                            _set_cached_v(r_el, "H", r_n, h_val)
+                            _set_cached_v(r_el, "M", r_n, m_val)
+                            _set_cached_v(r_el, "R", r_n, r_val)
+                            _set_cached_v(r_el, "S", r_n, s_val, is_pct=True)
+                elif sname == SHEET_ORIENTE:
+                    for r_n, r_el in row_map.items():
+                        if 16 <= r_n <= 58:
+                            h_val = sum(_get_num_from_row(r_el, c, r_n) for c in ("D", "E", "F", "G"))
+                            m_val = sum(_get_num_from_row(r_el, c, r_n) for c in ("I", "J", "K", "L"))
+                            n_val = (m_val / h_val * 100.0) if h_val > 0 else 0.0
+                            _set_cached_v(r_el, "H", r_n, h_val)
+                            _set_cached_v(r_el, "M", r_n, m_val)
+                            _set_cached_v(r_el, "N", r_n, n_val, is_pct=True)
+
             ser_bytes = ET.tostring(root, encoding="utf-8", xml_declaration=True)
             ser_bytes = _preserve_root_namespaces(raw_xml, ser_bytes)
             modified_sheets[xml_path] = _wrap_div_formulas_in_xml(ser_bytes)
@@ -998,6 +1070,8 @@ def _write_cells_preserving_template(
             for item in zin.infolist():
                 if item.filename == "xl/sharedStrings.xml":
                     zout.writestr(item, new_ss_bytes)
+                elif item.filename == "xl/workbook.xml":
+                    zout.writestr(item, _force_full_calc_workbook_xml(zin.read(item.filename)))
                 elif item.filename in modified_sheets:
                     zout.writestr(item, modified_sheets[item.filename])
                 else:
