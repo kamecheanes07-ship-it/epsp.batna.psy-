@@ -2,6 +2,7 @@
 chcp 65001 >nul
 echo ===================================================
 echo   بناء ملف EXE لتطبيق إحصائيات UDS - EPSP Batna
+echo   مع الرسوم البيانية + PowerPoint + Genisi 5 Nexus
 echo ===================================================
 echo.
 
@@ -12,8 +13,8 @@ if errorlevel 1 (
     exit /b 1
 )
 
-echo [1/3] تثبيت المكتبات المطلوبة (openpyxl, pyinstaller)...
-pip install --upgrade openpyxl pyinstaller huggingface_hub
+echo [1/3] تثبيت المكتبات المطلوبة...
+pip install --upgrade openpyxl pyinstaller huggingface_hub matplotlib python-pptx gradio_client pillow
 
 echo.
 echo [2/3] تحويل التطبيق إلى ملف EXE واحد مستقل...
@@ -25,7 +26,13 @@ pyinstaller --noconfirm --onefile --windowed ^
   --hidden-import psychologie_manager ^
   --hidden-import dss_manager ^
   --hidden-import cloud_sync ^
+  --hidden-import analytics_engine ^
+  --hidden-import ai_assistant ^
   --hidden-import huggingface_hub ^
+  --hidden-import matplotlib ^
+  --hidden-import pptx ^
+  --hidden-import gradio_client ^
+  --hidden-import PIL ^
   app_gui.py
 
 echo.

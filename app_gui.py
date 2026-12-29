@@ -69,6 +69,24 @@ from cloud_sync import (
     delete_cloud_file as hf_delete_single,
     snapshot_local_archive as hf_snapshot_local,
 )
+from bilan_validator import VALID_UDS_LIST
+from analytics_engine import (
+    collect_analytics_data,
+    render_charts_to_pngs,
+    export_analytics_pptx,
+)
+from ai_assistant import (
+    DEFAULT_SPACE_URL,
+    load_ai_config,
+    save_ai_config,
+    ask_genisi,
+)
+import tempfile
+try:
+    from PIL import Image, ImageTk
+    _HAS_PIL = True
+except Exception:
+    _HAS_PIL = False
 
 
 def resource_path(relative_path: str) -> str:
@@ -103,12 +121,19 @@ class BilanApp(tk.Tk):
         self._auto_sync_running: bool = False
         self._auto_sync_pending: bool = False
         self._local_archive_snap: dict = hf_snapshot_local()
+        self.ai_cfg: dict = load_ai_config()
+        self._analytics_stats: dict = {}
+        self._chart_photo_refs: dict = {}
+        self._chart_tmp_dir: str = tempfile.mkdtemp(prefix="bilan_charts_")
+        self._ai_busy: bool = False
+        self._last_ai_summary: str = ""
 
         self._setup_styles()
         self._build_ui()
         self.refresh_dashboard()
         self.refresh_psycho_summary()
         self.refresh_dss_dashboard()
+        self.after(400, self.refresh_analytics_dashboard)
         self.after(12000, self._poll_local_archive_for_auto_sync)
 
     def _setup_styles(self):
@@ -242,6 +267,8 @@ class BilanApp(tk.Tk):
         self.tab_psycho = tk.Frame(self.notebook, bg="#F4F7FA")
         self.tab_dss = tk.Frame(self.notebook, bg="#F4F7FA")
         self.tab_cloud = tk.Frame(self.notebook, bg="#F4F7FA")
+        self.tab_analytics = tk.Frame(self.notebook, bg="#F4F7FA")
+        self.tab_ai = tk.Frame(self.notebook, bg="#F4F7FA")
 
         self.notebook.add(self.tab_single, text=" 🔍 ملف واحد UDS ")
         self.notebook.add(self.tab_batch, text=" 📚 عدة ملفات UDS ")
@@ -249,6 +276,8 @@ class BilanApp(tk.Tk):
         self.notebook.add(self.tab_psycho, text=" 🧠 Psychologie ")
         self.notebook.add(self.tab_dss, text=" 📋 DSS (4 فصول) ")
         self.notebook.add(self.tab_cloud, text=" ☁️ الأرشيف السحابي ")
+        self.notebook.add(self.tab_analytics, text=" 📈 الإحصائيات والرسوم ")
+        self.notebook.add(self.tab_ai, text=" 🤖 Genisi 5 Nexus ")
 
         self._build_single_tab()
         self._build_batch_tab()
@@ -256,6 +285,8 @@ class BilanApp(tk.Tk):
         self._build_psycho_tab()
         self._build_dss_tab()
         self._build_cloud_tab()
+        self._build_analytics_tab()
+        self._build_ai_tab()
 
     # ==================== تبويب 1: ملف واحد ====================
     def _build_single_tab(self):
@@ -1889,6 +1920,560 @@ class BilanApp(tk.Tk):
         if self._auto_sync_pending:
             self._auto_sync_pending = False
             self.after(1500, lambda: self._trigger_auto_cloud_sync("تحديثات إضافية"))
+
+
+
+    # ==================== تبويب 7: الإحصائيات والرسوم البيانية ====================
+    def _build_analytics_tab(self):
+        # شريط الفلاتر العلوي
+        bar = tk.Frame(
+            self.tab_analytics,
+            bg="#FFFFFF",
+            padx=12,
+            pady=10,
+            highlightbackground="#E2E8F0",
+            highlightthickness=1,
+        )
+        bar.pack(fill="x", padx=10, pady=(10, 8))
+
+        tk.Button(
+            bar,
+            text="📊 تصدير PowerPoint (AI)",
+            font=("Segoe UI", 10, "bold"),
+            bg="#0F2942",
+            fg="#FFFFFF",
+            activebackground="#1E3A5F",
+            relief="flat",
+            padx=14,
+            pady=6,
+            cursor="hand2",
+            command=self._on_export_analytics_pptx,
+        ).pack(side="left", padx=(0, 8))
+
+        tk.Button(
+            bar,
+            text="🔄 تحديث البيانات",
+            font=("Segoe UI", 10, "bold"),
+            bg="#0F766E",
+            fg="#FFFFFF",
+            activebackground="#115E59",
+            relief="flat",
+            padx=12,
+            pady=6,
+            cursor="hand2",
+            command=self.refresh_analytics_dashboard,
+        ).pack(side="left", padx=4)
+
+        self.an_status_var = tk.StringVar(value="جاهز")
+        tk.Label(
+            bar,
+            textvariable=self.an_status_var,
+            font=("Segoe UI", 9),
+            bg="#FFFFFF",
+            fg="#475569",
+        ).pack(side="left", padx=10)
+
+        # خيارات التصفية (يمين)
+        years = get_available_years() or ["2026-2027"]
+        self.an_year_var = tk.StringVar(value=years[0])
+        self.an_trim_var = tk.StringVar(value="الكل (سنوي)")
+        self.an_uds_var = tk.StringVar(value="جميع الوحدات / EPSP Batna")
+
+        self.an_uds_cb = ttk.Combobox(
+            bar,
+            textvariable=self.an_uds_var,
+            values=["جميع الوحدات / EPSP Batna"] + list(VALID_UDS_LIST),
+            state="readonly",
+            width=28,
+        )
+        self.an_uds_cb.pack(side="right", padx=4)
+        tk.Label(bar, text="الوحدة:", font=("Segoe UI", 9, "bold"), bg="#FFFFFF", fg="#334155").pack(side="right")
+
+        self.an_trim_cb = ttk.Combobox(
+            bar,
+            textvariable=self.an_trim_var,
+            values=["الكل (سنوي)", "1ER TRIMESTRE", "2EME TRIMESTRE", "3EME TRIMESTRE"],
+            state="readonly",
+            width=16,
+        )
+        self.an_trim_cb.pack(side="right", padx=6)
+        tk.Label(bar, text="الفصل:", font=("Segoe UI", 9, "bold"), bg="#FFFFFF", fg="#334155").pack(side="right")
+
+        self.an_year_cb = ttk.Combobox(
+            bar,
+            textvariable=self.an_year_var,
+            values=years,
+            state="readonly",
+            width=11,
+        )
+        self.an_year_cb.pack(side="right", padx=6)
+        tk.Label(bar, text="السنة:", font=("Segoe UI", 9, "bold"), bg="#FFFFFF", fg="#334155").pack(side="right")
+
+        self.an_year_cb.bind("<<ComboboxSelected>>", lambda _e: self.refresh_analytics_dashboard())
+        self.an_trim_cb.bind("<<ComboboxSelected>>", lambda _e: self.refresh_analytics_dashboard())
+        self.an_uds_cb.bind("<<ComboboxSelected>>", lambda _e: self.refresh_analytics_dashboard())
+
+        # بطاقات KPI الأربعة
+        kpi_row = tk.Frame(self.tab_analytics, bg="#F4F7FA")
+        kpi_row.pack(fill="x", padx=10, pady=(0, 8))
+        for i in range(4):
+            kpi_row.columnconfigure(i, weight=1, uniform="kpi")
+
+        self._kpi_vars = {}
+        kpi_defs = [
+            ("files", "إجمالي الملفات المعالجة", "0 ملف", "#0F766E", "📁"),
+            ("pct", "نسبة استلام تقارير UDS", "0%", "#1D5B8A", "🎯"),
+            ("oriented", "التلاميذ الموجهون / متابعة", "0", "#D97706", "📋"),
+            ("detected", "الحالات المكتشفة / المتكفل بها", "0", "#E76F51", "📈"),
+        ]
+        for idx, (key, title, default_val, color, icon) in enumerate(kpi_defs):
+            card = tk.Frame(
+                kpi_row,
+                bg="#FFFFFF",
+                highlightbackground="#E2E8F0",
+                highlightthickness=1,
+            )
+            card.grid(row=0, column=idx, sticky="nsew", padx=5)
+            tk.Frame(card, bg=color, width=5).pack(side="right", fill="y")
+            body = tk.Frame(card, bg="#FFFFFF", padx=12, pady=10)
+            body.pack(side="right", fill="both", expand=True)
+            tk.Label(
+                body,
+                text=f"{icon} {title}",
+                font=("Segoe UI", 9, "bold"),
+                bg="#FFFFFF",
+                fg="#64748B",
+                anchor="e",
+            ).pack(fill="x")
+            val_var = tk.StringVar(value=default_val)
+            sub_var = tk.StringVar(value="--")
+            tk.Label(
+                body,
+                textvariable=val_var,
+                font=("Segoe UI", 16, "bold"),
+                bg="#FFFFFF",
+                fg="#0F2942",
+                anchor="e",
+            ).pack(fill="x", pady=(2, 0))
+            tk.Label(
+                body,
+                textvariable=sub_var,
+                font=("Segoe UI", 8),
+                bg="#FFFFFF",
+                fg=color,
+                anchor="e",
+            ).pack(fill="x")
+            self._kpi_vars[key] = (val_var, sub_var)
+
+        # منطقة الرسوم البيانية القابلة للتمرير
+        canvas_wrap = tk.Frame(self.tab_analytics, bg="#F4F7FA")
+        canvas_wrap.pack(fill="both", expand=True, padx=10, pady=(0, 8))
+
+        self._an_canvas = tk.Canvas(canvas_wrap, bg="#F4F7FA", highlightthickness=0)
+        an_sb = ttk.Scrollbar(canvas_wrap, orient="vertical", command=self._an_canvas.yview)
+        self._an_inner = tk.Frame(self._an_canvas, bg="#F4F7FA")
+        self._an_inner.bind(
+            "<Configure>",
+            lambda _e: self._an_canvas.configure(scrollregion=self._an_canvas.bbox("all")),
+        )
+        self._an_win_id = self._an_canvas.create_window((0, 0), window=self._an_inner, anchor="nw")
+        self._an_canvas.bind(
+            "<Configure>",
+            lambda e: self._an_canvas.itemconfigure(self._an_win_id, width=e.width),
+        )
+        self._an_canvas.configure(yscrollcommand=an_sb.set)
+        an_sb.pack(side="right", fill="y")
+        self._an_canvas.pack(side="left", fill="both", expand=True)
+
+        # الصف الأول: Bar + Trend
+        row1 = tk.Frame(self._an_inner, bg="#F4F7FA")
+        row1.pack(fill="x", pady=(0, 8))
+        row1.columnconfigure(0, weight=1, uniform="r1")
+        row1.columnconfigure(1, weight=1, uniform="r1")
+
+        self._chart_labels = {}
+        self._make_chart_card(row1, 0, 0, "bar", "توزيع الحالات حسب الوحدات UDS")
+        self._make_chart_card(row1, 0, 1, "trend", "منحنى تطور الفحوصات عبر الفصول")
+
+        # الصف الثاني: Donut + Gauge + Disorders
+        row2 = tk.Frame(self._an_inner, bg="#F4F7FA")
+        row2.pack(fill="x", pady=(0, 8))
+        row2.columnconfigure(0, weight=1, uniform="r2")
+        row2.columnconfigure(1, weight=1, uniform="r2")
+        row2.columnconfigure(2, weight=1, uniform="r2")
+
+        self._make_chart_card(row2, 0, 0, "donut", "توزيع الحالات حسب النوع")
+        self._make_chart_card(row2, 0, 1, "gauge", "حالة استلام التقارير (UDS)")
+        self._make_chart_card(row2, 0, 2, "disorders", "أبرز الاضطرابات المكتشفة")
+
+    def _make_chart_card(self, parent, r, c, key, title):
+        card = tk.Frame(
+            parent,
+            bg="#FFFFFF",
+            highlightbackground="#E2E8F0",
+            highlightthickness=1,
+            padx=8,
+            pady=8,
+        )
+        card.grid(row=r, column=c, sticky="nsew", padx=5)
+        tk.Label(
+            card,
+            text=title,
+            font=("Segoe UI", 10, "bold"),
+            bg="#FFFFFF",
+            fg="#0F2942",
+            anchor="e",
+        ).pack(fill="x", pady=(0, 4))
+        lbl = tk.Label(
+            card,
+            text="جاري تحميل الرسم البياني...",
+            font=("Segoe UI", 9),
+            bg="#FFFFFF",
+            fg="#94A3B8",
+        )
+        lbl.pack(fill="both", expand=True)
+        self._chart_labels[key] = lbl
+
+    def refresh_analytics_dashboard(self):
+        years = get_available_years() or ["2026-2027"]
+        cur_y = self.an_year_var.get()
+        if hasattr(self, "an_year_cb"):
+            self.an_year_cb["values"] = years
+            if cur_y not in years:
+                self.an_year_var.set(years[0])
+                cur_y = years[0]
+        trim = self.an_trim_var.get()
+        scope = self.an_uds_var.get()
+        self.an_status_var.set("⏳ جاري قراءة الملفات ورسم المخططات...")
+
+        def worker():
+            try:
+                stats = collect_analytics_data(annee=cur_y, trimestre=trim, selected_uds=scope)
+                paths = render_charts_to_pngs(stats, self._chart_tmp_dir)
+                self.after(0, lambda s=stats, p=paths: self._apply_analytics_ui(s, p))
+            except Exception as exc:
+                self.after(0, lambda e=exc: self.an_status_var.set(f"⚠️ خطأ في التحليل: {e}"))
+
+        threading.Thread(target=worker, daemon=True).start()
+
+    def _apply_analytics_ui(self, stats: dict, chart_paths: dict):
+        self._analytics_stats = stats
+        self._kpi_vars["detected"][0].set(f"{int(stats.get('total_detected', 0)):,}")
+        self._kpi_vars["detected"][1].set(f"متكفل بها: {int(stats.get('total_pec', 0)):,}")
+        self._kpi_vars["oriented"][0].set(f"{int(stats.get('total_oriented', 0)):,}")
+        self._kpi_vars["oriented"][1].set(f"متابعة: {int(stats.get('total_oriented_pec', 0)):,}")
+        self._kpi_vars["pct"][0].set(f"{stats.get('pct_received', 0)}%")
+        self._kpi_vars["pct"][1].set(f"{stats.get('received_units', 0)} من {stats.get('total_units', 0)} وحدة")
+        self._kpi_vars["files"][0].set(f"{int(stats.get('total_files', 0)):,} ملف")
+        self._kpi_vars["files"][1].set(f"أنشطة تواصل: {int(stats.get('comm_events_count', 0))}")
+
+        size_map = {
+            "bar": (540, 290),
+            "trend": (540, 290),
+            "donut": (355, 250),
+            "gauge": (355, 250),
+            "disorders": (355, 250),
+        }
+        for key, lbl in self._chart_labels.items():
+            p = chart_paths.get(key)
+            if p and os.path.exists(p):
+                try:
+                    tw, th = size_map.get(key, (360, 240))
+                    if _HAS_PIL:
+                        im = Image.open(p)
+                        im.thumbnail((tw, th), Image.Resampling.LANCZOS)
+                        photo = ImageTk.PhotoImage(im)
+                    else:
+                        photo = tk.PhotoImage(file=p)
+                    self._chart_photo_refs[key] = photo
+                    lbl.config(image=photo, text="")
+                except Exception as exc:
+                    lbl.config(image="", text=f"تعذّر عرض الرسم: {exc}")
+            else:
+                lbl.config(image="", text="لا توجد بيانات كافية لهذا الرسم")
+
+        self.an_status_var.set(f"✅ محدّث ({stats.get('year')} — {stats.get('trimestre')})")
+
+    def _on_export_analytics_pptx(self):
+        default_name = f"EPSP_Batna_Bilan_{self.an_year_var.get()}.pptx"
+        out_path = filedialog.asksaveasfilename(
+            title="حفظ عرض PowerPoint",
+            defaultextension=".pptx",
+            initialfile=default_name,
+            filetypes=[("PowerPoint", "*.pptx")],
+        )
+        if not out_path:
+            return
+        self.an_status_var.set("⏳ جاري إنشاء عرض PowerPoint بدعم Genisi 5 Nexus...")
+
+        cur_y = self.an_year_var.get()
+        trim = self.an_trim_var.get()
+        scope = self.an_uds_var.get()
+
+        def worker():
+            try:
+                stats = self._analytics_stats or collect_analytics_data(annee=cur_y, trimestre=trim, selected_uds=scope)
+                ai_text, ai_src = ask_genisi(
+                    "اكتب ملخصاً تنفيذياً احترافياً ومختصراً لكل ملفات الإحصائيات الجاهزة وأبرز التوصيات لعرض PowerPoint.",
+                    stats,
+                    config=self.ai_cfg,
+                )
+                self._last_ai_summary = ai_text
+                saved = export_analytics_pptx(stats, out_path, ai_summary=ai_text)
+                self.after(
+                    0,
+                    lambda p=saved, s=ai_src: self._on_pptx_exported(p, s),
+                )
+            except Exception as exc:
+                self.after(0, lambda e=exc: (
+                    self.an_status_var.set(f"❌ فشل التصدير: {e}"),
+                    messagebox.showerror("خطأ التصدير", f"تعذّر إنشاء ملف PowerPoint:\n{e}"),
+                ))
+
+        threading.Thread(target=worker, daemon=True).start()
+
+    def _on_pptx_exported(self, path: str, ai_src: str):
+        src_lbl = "Genisi 5 Nexus (سحابي)" if ai_src == "cloud" else "Genisi 5 Nexus (تحليل محلي ذكي)"
+        self.an_status_var.set(f"✅ تم تصدير PowerPoint عبر {src_lbl}")
+        if messagebox.askyesno("تم التصدير بنجاح", f"تم إنشاء عرض PowerPoint بنجاح:\n{path}\n\nالمصدر التحليلي: {src_lbl}\nهل تريد فتح الملف الآن؟"):
+            try:
+                if sys.platform.startswith("win"):
+                    os.startfile(path)
+                else:
+                    subprocess.Popen(["xdg-open", path])
+            except Exception:
+                pass
+
+    # ==================== تبويب 8: المساعد الذكي Genisi 5 Nexus ====================
+    def _build_ai_tab(self):
+        hdr = tk.Frame(
+            self.tab_ai,
+            bg="#0F2942",
+            padx=16,
+            pady=12,
+        )
+        hdr.pack(fill="x", padx=10, pady=(10, 6))
+
+        tk.Label(
+            hdr,
+            text="🤖 Genisi 5 Nexus — من AnesNT",
+            font=("Segoe UI", 14, "bold"),
+            bg="#0F2942",
+            fg="#FFFFFF",
+        ).pack(side="right")
+
+        self.ai_badge_lbl = tk.Label(
+            hdr,
+            text="Hugging Face Space متصل افتراضياً",
+            font=("Segoe UI", 9, "bold"),
+            bg="#0F766E",
+            fg="#FFFFFF",
+            padx=10,
+            pady=3,
+        )
+        self.ai_badge_lbl.pack(side="left")
+
+        # شريط الإعدادات
+        cfg_box = tk.Frame(
+            self.tab_ai,
+            bg="#FFFFFF",
+            padx=12,
+            pady=8,
+            highlightbackground="#E2E8F0",
+            highlightthickness=1,
+        )
+        cfg_box.pack(fill="x", padx=10, pady=(0, 6))
+
+        self.ai_space_var = tk.StringVar(value=self.ai_cfg.get("space_url", DEFAULT_SPACE_URL))
+        self.ai_oai_url_var = tk.StringVar(value=self.ai_cfg.get("openai_base_url", ""))
+        self.ai_oai_key_var = tk.StringVar(value=self.ai_cfg.get("openai_api_key", ""))
+
+        r1 = tk.Frame(cfg_box, bg="#FFFFFF")
+        r1.pack(fill="x", pady=2)
+        tk.Button(
+            r1,
+            text="💾 حفظ إعدادات الذكاء الاصطناعي",
+            font=("Segoe UI", 9, "bold"),
+            bg="#1D5B8A",
+            fg="#FFFFFF",
+            relief="flat",
+            padx=10,
+            pady=4,
+            cursor="hand2",
+            command=self._on_save_ai_config,
+        ).pack(side="left", padx=(0, 8))
+        tk.Entry(r1, textvariable=self.ai_space_var, font=("Consolas", 9), width=56).pack(side="right", padx=6)
+        tk.Label(r1, text=":رابط Space (Hugging Face)", font=("Segoe UI", 9, "bold"), bg="#FFFFFF", fg="#334155").pack(side="right")
+
+        r2 = tk.Frame(cfg_box, bg="#FFFFFF")
+        r2.pack(fill="x", pady=2)
+        tk.Entry(r2, textvariable=self.ai_oai_key_var, font=("Consolas", 9), width=26, show="*").pack(side="left", padx=4)
+        tk.Label(r2, text="API Key (اختياري):", font=("Segoe UI", 8), bg="#FFFFFF", fg="#64748B").pack(side="left")
+        tk.Entry(r2, textvariable=self.ai_oai_url_var, font=("Consolas", 9), width=40).pack(side="right", padx=6)
+        tk.Label(r2, text=":رابط OpenAI-compatible (اختياري)", font=("Segoe UI", 8), bg="#FFFFFF", fg="#64748B").pack(side="right")
+
+        # أزرار الأوامر السريعة
+        quick = tk.Frame(self.tab_ai, bg="#F4F7FA")
+        quick.pack(fill="x", padx=10, pady=(0, 6))
+        quick_prompts = [
+            ("📋 ملخص كل الملفات الجاهزة", "اكتب لي ملخصاً شاملاً لكل ملفات الإحصائيات الجاهزة في الأرشيف."),
+            ("⚠️ الوحدات المتأخرة", "ما هي وحدات UDS التي لم ترسل تقاريرها بعد؟"),
+            ("📈 تحليل الاضطرابات", "حلل أبرز الاضطرابات المكتشفة ونسب التكفل بها."),
+        ]
+        for label, prompt in quick_prompts:
+            tk.Button(
+                quick,
+                text=label,
+                font=("Segoe UI", 9, "bold"),
+                bg="#EDF2F7",
+                fg="#0F2942",
+                activebackground="#E2E8F0",
+                relief="flat",
+                padx=10,
+                pady=5,
+                cursor="hand2",
+                command=lambda q=prompt: self._send_ai_message(q),
+            ).pack(side="right", padx=4)
+
+        tk.Button(
+            quick,
+            text="📊 إنتاج عرض PowerPoint بالذكاء الاصطناعي",
+            font=("Segoe UI", 9, "bold"),
+            bg="#0F766E",
+            fg="#FFFFFF",
+            relief="flat",
+            padx=12,
+            pady=5,
+            cursor="hand2",
+            command=self._on_export_analytics_pptx,
+        ).pack(side="left", padx=4)
+
+        # سجل المحادثة
+        chat_card = tk.Frame(
+            self.tab_ai,
+            bg="#FFFFFF",
+            highlightbackground="#E2E8F0",
+            highlightthickness=1,
+        )
+        chat_card.pack(fill="both", expand=True, padx=10, pady=(0, 8))
+
+        self.ai_chat_text = tk.Text(
+            chat_card,
+            wrap="word",
+            font=("Segoe UI", 10),
+            bg="#FFFFFF",
+            fg="#1E293B",
+            relief="flat",
+            padx=14,
+            pady=12,
+            state="disabled",
+        )
+        ai_sb = ttk.Scrollbar(chat_card, orient="vertical", command=self.ai_chat_text.yview)
+        self.ai_chat_text.configure(yscrollcommand=ai_sb.set)
+        ai_sb.pack(side="right", fill="y")
+        self.ai_chat_text.pack(side="left", fill="both", expand=True)
+
+        self.ai_chat_text.tag_configure("user_hdr", foreground="#1D5B8A", font=("Segoe UI", 10, "bold"), justify="right")
+        self.ai_chat_text.tag_configure("user_body", foreground="#0F172A", font=("Segoe UI", 10), justify="right", spacing3=8)
+        self.ai_chat_text.tag_configure("ai_hdr", foreground="#0F766E", font=("Segoe UI", 10, "bold"), justify="right")
+        self.ai_chat_text.tag_configure("ai_body", foreground="#1E293B", font=("Segoe UI", 10), justify="right", spacing3=12)
+        self.ai_chat_text.tag_configure("sys", foreground="#64748B", font=("Segoe UI", 9, "italic"), justify="center", spacing3=6)
+
+        self._append_ai_chat(
+            "sys",
+            "مرحباً! أنا Genisi 5 Nexus من AnesNT. أسألني عن أي ملف إحصائي، الوحدات المتأخرة، أو اضغط على زر إنتاج عرض PowerPoint.",
+        )
+
+        # شريط الإدخال
+        inp_bar = tk.Frame(self.tab_ai, bg="#F4F7FA")
+        inp_bar.pack(fill="x", padx=10, pady=(0, 10))
+
+        self.btn_ai_send = tk.Button(
+            inp_bar,
+            text="إرسال 🚀",
+            font=("Segoe UI", 10, "bold"),
+            bg="#0F2942",
+            fg="#FFFFFF",
+            relief="flat",
+            padx=18,
+            pady=7,
+            cursor="hand2",
+            command=lambda: self._send_ai_message(self.ai_input_var.get()),
+        )
+        self.btn_ai_send.pack(side="left", padx=(0, 8))
+
+        self.ai_input_var = tk.StringVar()
+        ent = tk.Entry(
+            inp_bar,
+            textvariable=self.ai_input_var,
+            font=("Segoe UI", 11),
+            bg="#FFFFFF",
+            fg="#0F172A",
+            justify="right",
+            relief="solid",
+            bd=1,
+        )
+        ent.pack(side="right", fill="x", expand=True, ipady=6)
+        ent.bind("<Return>", lambda _e: self._send_ai_message(self.ai_input_var.get()))
+
+    def _on_save_ai_config(self):
+        space_url = self.ai_space_var.get().strip() or DEFAULT_SPACE_URL
+        oai_url = self.ai_oai_url_var.get().strip()
+        oai_key = self.ai_oai_key_var.get().strip()
+        save_ai_config(space_url, oai_url, oai_key)
+        self.ai_cfg = load_ai_config()
+        messagebox.showinfo("تم الحفظ", "تم حفظ إعدادات Genisi 5 Nexus بنجاح.")
+
+    def _append_ai_chat(self, kind: str, text: str):
+        self.ai_chat_text.config(state="normal")
+        if kind == "user":
+            self.ai_chat_text.insert("end", "أنت:\n", "user_hdr")
+            self.ai_chat_text.insert("end", f"{text}\n\n", "user_body")
+        elif kind == "ai_cloud":
+            self.ai_chat_text.insert("end", "Genisi 5 Nexus [☁️ سحابي]:\n", "ai_hdr")
+            self.ai_chat_text.insert("end", f"{text}\n\n", "ai_body")
+        elif kind == "ai_local":
+            self.ai_chat_text.insert("end", "Genisi 5 Nexus [💻 تحليل محلي ذكي]:\n", "ai_hdr")
+            self.ai_chat_text.insert("end", f"{text}\n\n", "ai_body")
+        else:
+            self.ai_chat_text.insert("end", f"{text}\n\n", "sys")
+        self.ai_chat_text.config(state="disabled")
+        self.ai_chat_text.see("end")
+
+    def _send_ai_message(self, prompt: str):
+        q = (prompt or "").strip()
+        if not q or self._ai_busy:
+            return
+        self.ai_input_var.set("")
+        self._append_ai_chat("user", q)
+        self._ai_busy = True
+        self.btn_ai_send.config(state="disabled", text="جاري التفكير...")
+        self.ai_badge_lbl.config(text="⏳ جاري المعالجة...", bg="#D97706")
+
+        cur_y = self.an_year_var.get() if hasattr(self, "an_year_var") else "2026-2027"
+        trim = self.an_trim_var.get() if hasattr(self, "an_trim_var") else "الكل (سنوي)"
+        scope = self.an_uds_var.get() if hasattr(self, "an_uds_var") else "جميع الوحدات / EPSP Batna"
+
+        def worker():
+            try:
+                stats = self._analytics_stats or collect_analytics_data(annee=cur_y, trimestre=trim, selected_uds=scope)
+                reply, src = ask_genisi(q, stats, config=self.ai_cfg)
+                self._last_ai_summary = reply
+                self.after(0, lambda r=reply, s=src: self._on_ai_reply(r, s))
+            except Exception as exc:
+                self.after(0, lambda e=exc: self._on_ai_reply(f"تعذّر إتمام الطلب: {e}", "local"))
+
+        threading.Thread(target=worker, daemon=True).start()
+
+    def _on_ai_reply(self, reply: str, src: str):
+        self._ai_busy = False
+        self.btn_ai_send.config(state="normal", text="إرسال 🚀")
+        if src == "cloud":
+            self.ai_badge_lbl.config(text="☁️ متصل بـ Genisi 5 Nexus", bg="#0F766E")
+            self._append_ai_chat("ai_cloud", reply)
+        else:
+            self.ai_badge_lbl.config(text="💻 تحليل محلي ذكي", bg="#1D5B8A")
+            self._append_ai_chat("ai_local", reply)
 
 
 if __name__ == "__main__":
