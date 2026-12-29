@@ -198,6 +198,16 @@ def validate_dss_file(filepath: str) -> DssValidationResult:
     for sname, c_st, c_tr, c_an in meta_map:
         wsv = wb_v[sname]
         wsf = wb_f[sname]
+        # كشف ديناميكي لموقع structure / trimestre / Année (يعالج اختلاف الصفوف بين القالب وملف tableau de suicide)
+        for rr in range(1, 14):
+            lbl_a = str(wsf.cell(rr, 1).value or "").strip().lower()
+            lbl_e = str(wsf.cell(rr, 5).value or "").strip().lower()
+            if lbl_a.startswith("structure"):
+                c_st = f"B{rr}"
+            elif lbl_a.startswith("ann"):
+                c_an = f"B{rr}"
+            if lbl_e.startswith("trimestre"):
+                c_tr = f"F{rr}"
         rv_st = wsv[c_st].value if wsv[c_st].value is not None else wsf[c_st].value
         rv_tr = wsv[c_tr].value if wsv[c_tr].value is not None else wsf[c_tr].value
         rv_an = wsv[c_an].value if wsv[c_an].value is not None else wsf[c_an].value
@@ -270,6 +280,9 @@ def validate_dss_file(filepath: str) -> DssValidationResult:
             if isinstance(raw_f, str) and raw_f.strip().startswith("="):
                 continue
             val = ws_v[coord].value if ws_v[coord].value is not None else raw_f
+            # تجاهل عناوين الصفوف النصية في ورقة الانتحار (مثل 'suicide' في A15)
+            if sname == SHEET_SUICIDE and coord.startswith("A") and isinstance(val, str) and "suicide" in val.lower():
+                continue
             num, is_err = _parse_int(val)
             if is_err:
                 res.errors.append(DssError(sname, coord, f"قيمة غير رقمية أو غير صحيحة ({val})."))
@@ -286,17 +299,15 @@ def validate_dss_file(filepath: str) -> DssValidationResult:
         n, _ = _parse_int(v)
         return n
     e11, g11 = _rv("E11"), _rv("G11")
-    e15, g15 = _rv("E15"), _rv("G15")
-    e16, g16 = _rv("E16"), _rv("G16")
+    c15, e15, g15 = _rv("C15"), _rv("E15"), _rv("G15")
+    c16, e16, g16 = _rv("C16"), _rv("E16"), _rv("G16")
+    tot_m = c15 + e15 + g15
+    tot_f = c16 + e16 + g16
 
-    if e15 < e11:
-        res.errors.append(DssError(SHEET_ADDICTO, "E15", f"عدد الحالات الذكور في CISA ({e15}) أقل من الحالات الجديدة ({e11})."))
-    if g15 < e11:
-        res.errors.append(DssError(SHEET_ADDICTO, "G15", f"عدد الحالات الذكور في Autre structure ({g15}) أقل من الحالات الجديدة ({e11})."))
-    if e16 < g11:
-        res.errors.append(DssError(SHEET_ADDICTO, "E16", f"عدد الحالات الإناث في CISA ({e16}) أقل من الحالات الجديدة ({g11})."))
-    if g16 < g11:
-        res.errors.append(DssError(SHEET_ADDICTO, "G16", f"عدد الحالات الإناث في Autre structure ({g16}) أقل من الحالات الجديدة ({g11})."))
+    if tot_m < e11:
+        res.errors.append(DssError(SHEET_ADDICTO, "I15", f"مجموع الحالات الذكور (CC+CISA+Autre = {tot_m}) أقل من الحالات الجديدة ({e11})."))
+    if tot_f < g11:
+        res.errors.append(DssError(SHEET_ADDICTO, "I16", f"مجموع الحالات الإناث (CC+CISA+Autre = {tot_f}) أقل من الحالات الجديدة ({g11})."))
 
     wb_v.close()
     wb_f.close()
