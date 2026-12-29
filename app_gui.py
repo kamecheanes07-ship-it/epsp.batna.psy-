@@ -74,12 +74,14 @@ from analytics_engine import (
     collect_analytics_data,
     render_charts_to_pngs,
     export_analytics_pptx,
+    list_archive_overview,
 )
 from ai_assistant import (
     DEFAULT_SPACE_URL,
     load_ai_config,
     save_ai_config,
     ask_genisi,
+    get_current_datetime_context,
 )
 import tempfile
 try:
@@ -2246,25 +2248,23 @@ class BilanApp(tk.Tk):
 
     # ==================== تبويب 8: المساعد الذكي Genisi 5 Nexus ====================
     def _build_ai_tab(self):
-        hdr = tk.Frame(
-            self.tab_ai,
-            bg="#0F2942",
-            padx=16,
-            pady=12,
-        )
-        hdr.pack(fill="x", padx=10, pady=(10, 6))
+        dt = get_current_datetime_context()
+
+        # 1) شريط العنوان العلوي مع التاريخ والوقت الحي
+        hdr = tk.Frame(self.tab_ai, bg="#0F2942", padx=16, pady=10)
+        hdr.pack(side="top", fill="x", padx=10, pady=(8, 4))
 
         tk.Label(
             hdr,
             text="🤖 Genisi 5 Nexus — من AnesNT",
-            font=("Segoe UI", 14, "bold"),
+            font=("Segoe UI", 13, "bold"),
             bg="#0F2942",
             fg="#FFFFFF",
         ).pack(side="right")
 
         self.ai_badge_lbl = tk.Label(
             hdr,
-            text="Hugging Face Space متصل افتراضياً",
+            text="⚡ جاهز | أدوات: التاريخ + الأرشيف + بحث الويب",
             font=("Segoe UI", 9, "bold"),
             bg="#0F766E",
             fg="#FFFFFF",
@@ -2273,52 +2273,65 @@ class BilanApp(tk.Tk):
         )
         self.ai_badge_lbl.pack(side="left")
 
-        # شريط الإعدادات
+        self.ai_clock_lbl = tk.Label(
+            hdr,
+            text=f"📅 {dt['date_ar']}  ⏰ {dt['time']}",
+            font=("Segoe UI", 9, "bold"),
+            bg="#1E3A5F",
+            fg="#E2E8F0",
+            padx=10,
+            pady=3,
+        )
+        self.ai_clock_lbl.pack(side="left", padx=8)
+
+        # 2) شريط الإعدادات المختصر
         cfg_box = tk.Frame(
             self.tab_ai,
             bg="#FFFFFF",
-            padx=12,
-            pady=8,
+            padx=10,
+            pady=6,
             highlightbackground="#E2E8F0",
             highlightthickness=1,
         )
-        cfg_box.pack(fill="x", padx=10, pady=(0, 6))
+        cfg_box.pack(side="top", fill="x", padx=10, pady=(0, 4))
 
         self.ai_space_var = tk.StringVar(value=self.ai_cfg.get("space_url", DEFAULT_SPACE_URL))
         self.ai_oai_url_var = tk.StringVar(value=self.ai_cfg.get("openai_base_url", ""))
         self.ai_oai_key_var = tk.StringVar(value=self.ai_cfg.get("openai_api_key", ""))
+        self.ai_web_search_var = tk.BooleanVar(value=True)
 
         r1 = tk.Frame(cfg_box, bg="#FFFFFF")
-        r1.pack(fill="x", pady=2)
+        r1.pack(fill="x", pady=1)
         tk.Button(
             r1,
-            text="💾 حفظ إعدادات الذكاء الاصطناعي",
+            text="💾 حفظ الإعدادات",
             font=("Segoe UI", 9, "bold"),
             bg="#1D5B8A",
             fg="#FFFFFF",
             relief="flat",
             padx=10,
-            pady=4,
+            pady=3,
             cursor="hand2",
             command=self._on_save_ai_config,
         ).pack(side="left", padx=(0, 8))
-        tk.Entry(r1, textvariable=self.ai_space_var, font=("Consolas", 9), width=56).pack(side="right", padx=6)
-        tk.Label(r1, text=":رابط Space (Hugging Face)", font=("Segoe UI", 9, "bold"), bg="#FFFFFF", fg="#334155").pack(side="right")
+        tk.Entry(r1, textvariable=self.ai_space_var, font=("Consolas", 9), width=46).pack(side="right", padx=6)
+        tk.Label(r1, text=":رابط Space", font=("Segoe UI", 9, "bold"), bg="#FFFFFF", fg="#334155").pack(side="right")
 
         r2 = tk.Frame(cfg_box, bg="#FFFFFF")
-        r2.pack(fill="x", pady=2)
-        tk.Entry(r2, textvariable=self.ai_oai_key_var, font=("Consolas", 9), width=26, show="*").pack(side="left", padx=4)
+        r2.pack(fill="x", pady=1)
+        tk.Entry(r2, textvariable=self.ai_oai_key_var, font=("Consolas", 9), width=22, show="*").pack(side="left", padx=4)
         tk.Label(r2, text="API Key (اختياري):", font=("Segoe UI", 8), bg="#FFFFFF", fg="#64748B").pack(side="left")
-        tk.Entry(r2, textvariable=self.ai_oai_url_var, font=("Consolas", 9), width=40).pack(side="right", padx=6)
+        tk.Entry(r2, textvariable=self.ai_oai_url_var, font=("Consolas", 9), width=38).pack(side="right", padx=6)
         tk.Label(r2, text=":رابط OpenAI-compatible (اختياري)", font=("Segoe UI", 8), bg="#FFFFFF", fg="#64748B").pack(side="right")
 
-        # أزرار الأوامر السريعة
+        # 3) أزرار الأدوات والأوامر السريعة
         quick = tk.Frame(self.tab_ai, bg="#F4F7FA")
-        quick.pack(fill="x", padx=10, pady=(0, 6))
+        quick.pack(side="top", fill="x", padx=10, pady=(0, 4))
         quick_prompts = [
-            ("📋 ملخص كل الملفات الجاهزة", "اكتب لي ملخصاً شاملاً لكل ملفات الإحصائيات الجاهزة في الأرشيف."),
+            ("📋 ملخص الملفات", "اكتب لي ملخصاً شاملاً لكل ملفات الإحصائيات الجاهزة في الأرشيف."),
             ("⚠️ الوحدات المتأخرة", "ما هي وحدات UDS التي لم ترسل تقاريرها بعد؟"),
             ("📈 تحليل الاضطرابات", "حلل أبرز الاضطرابات المكتشفة ونسب التكفل بها."),
+            ("📅 تاريخ اليوم", "ما هو التاريخ اليوم وما هو الفصل الدراسي الحالي؟"),
         ]
         for label, prompt in quick_prompts:
             tk.Button(
@@ -2329,33 +2342,98 @@ class BilanApp(tk.Tk):
                 fg="#0F2942",
                 activebackground="#E2E8F0",
                 relief="flat",
-                padx=10,
-                pady=5,
+                padx=8,
+                pady=4,
                 cursor="hand2",
                 command=lambda q=prompt: self._send_ai_message(q),
-            ).pack(side="right", padx=4)
+            ).pack(side="right", padx=3)
 
         tk.Button(
             quick,
-            text="📊 إنتاج عرض PowerPoint بالذكاء الاصطناعي",
+            text="📊 تصدير PowerPoint (AI)",
             font=("Segoe UI", 9, "bold"),
             bg="#0F766E",
             fg="#FFFFFF",
             relief="flat",
-            padx=12,
-            pady=5,
+            padx=10,
+            pady=4,
             cursor="hand2",
             command=self._on_export_analytics_pptx,
-        ).pack(side="left", padx=4)
+        ).pack(side="left", padx=3)
 
-        # سجل المحادثة
+        tk.Button(
+            quick,
+            text="🗑️ مسح المحادثة",
+            font=("Segoe UI", 9),
+            bg="#FFFFFF",
+            fg="#64748B",
+            relief="solid",
+            bd=1,
+            padx=8,
+            pady=3,
+            cursor="hand2",
+            command=self._clear_ai_chat,
+        ).pack(side="left", padx=3)
+
+        # 4) شريط إدخال الأوامر — يُثبّت أولاً في الأسفل (side="bottom") ليظهر دائماً ولا يختفي أبداً!
+        inp_wrap = tk.Frame(
+            self.tab_ai,
+            bg="#FFFFFF",
+            padx=10,
+            pady=8,
+            highlightbackground="#CBD5E1",
+            highlightthickness=1,
+        )
+        inp_wrap.pack(side="bottom", fill="x", padx=10, pady=(4, 10))
+
+        self.btn_ai_send = tk.Button(
+            inp_wrap,
+            text="إرسال 🚀",
+            font=("Segoe UI", 10, "bold"),
+            bg="#0F2942",
+            fg="#FFFFFF",
+            activebackground="#1E3A5F",
+            relief="flat",
+            padx=18,
+            pady=8,
+            cursor="hand2",
+            command=lambda: self._send_ai_message(self.ai_input_var.get()),
+        )
+        self.btn_ai_send.pack(side="left", padx=(0, 8))
+
+        tk.Checkbutton(
+            inp_wrap,
+            text="🌐 بحث في الويب",
+            variable=self.ai_web_search_var,
+            font=("Segoe UI", 9, "bold"),
+            bg="#FFFFFF",
+            fg="#0F766E",
+            activebackground="#FFFFFF",
+            selectcolor="#FFFFFF",
+        ).pack(side="left", padx=(0, 10))
+
+        self.ai_input_var = tk.StringVar()
+        self.ai_input_entry = tk.Entry(
+            inp_wrap,
+            textvariable=self.ai_input_var,
+            font=("Segoe UI", 11),
+            bg="#F8FAFC",
+            fg="#0F172A",
+            justify="right",
+            relief="solid",
+            bd=1,
+        )
+        self.ai_input_entry.pack(side="right", fill="x", expand=True, ipady=7)
+        self.ai_input_entry.bind("<Return>", lambda _e: self._send_ai_message(self.ai_input_var.get()))
+
+        # 5) سجل المحادثة في المساحة الوسطى المتبقية
         chat_card = tk.Frame(
             self.tab_ai,
             bg="#FFFFFF",
             highlightbackground="#E2E8F0",
             highlightthickness=1,
         )
-        chat_card.pack(fill="both", expand=True, padx=10, pady=(0, 8))
+        chat_card.pack(side="top", fill="both", expand=True, padx=10, pady=(0, 4))
 
         self.ai_chat_text = tk.Text(
             chat_card,
@@ -2365,7 +2443,8 @@ class BilanApp(tk.Tk):
             fg="#1E293B",
             relief="flat",
             padx=14,
-            pady=12,
+            pady=10,
+            height=10,
             state="disabled",
         )
         ai_sb = ttk.Scrollbar(chat_card, orient="vertical", command=self.ai_chat_text.yview)
@@ -2381,40 +2460,24 @@ class BilanApp(tk.Tk):
 
         self._append_ai_chat(
             "sys",
-            "مرحباً! أنا Genisi 5 Nexus من AnesNT. أسألني عن أي ملف إحصائي، الوحدات المتأخرة، أو اضغط على زر إنتاج عرض PowerPoint.",
+            "مرحباً! أنا Genisi 5 Nexus من AnesNT. اكتب أي برومت في الشريط بالأسفل، فعّل «🌐 بحث في الويب» للبحث المباشر، أو اسألني عن ملفاتك وتاريخ اليوم.",
         )
+        self.after(30000, self._tick_ai_clock)
 
-        # شريط الإدخال
-        inp_bar = tk.Frame(self.tab_ai, bg="#F4F7FA")
-        inp_bar.pack(fill="x", padx=10, pady=(0, 10))
+    def _tick_ai_clock(self):
+        try:
+            if hasattr(self, "ai_clock_lbl"):
+                dt = get_current_datetime_context()
+                self.ai_clock_lbl.config(text=f"📅 {dt['date_ar']}  ⏰ {dt['time']}")
+        except Exception:
+            pass
+        self.after(30000, self._tick_ai_clock)
 
-        self.btn_ai_send = tk.Button(
-            inp_bar,
-            text="إرسال 🚀",
-            font=("Segoe UI", 10, "bold"),
-            bg="#0F2942",
-            fg="#FFFFFF",
-            relief="flat",
-            padx=18,
-            pady=7,
-            cursor="hand2",
-            command=lambda: self._send_ai_message(self.ai_input_var.get()),
-        )
-        self.btn_ai_send.pack(side="left", padx=(0, 8))
-
-        self.ai_input_var = tk.StringVar()
-        ent = tk.Entry(
-            inp_bar,
-            textvariable=self.ai_input_var,
-            font=("Segoe UI", 11),
-            bg="#FFFFFF",
-            fg="#0F172A",
-            justify="right",
-            relief="solid",
-            bd=1,
-        )
-        ent.pack(side="right", fill="x", expand=True, ipady=6)
-        ent.bind("<Return>", lambda _e: self._send_ai_message(self.ai_input_var.get()))
+    def _clear_ai_chat(self):
+        self.ai_chat_text.config(state="normal")
+        self.ai_chat_text.delete("1.0", "end")
+        self.ai_chat_text.config(state="disabled")
+        self._append_ai_chat("sys", "تم مسح المحادثة. يمكنك إرسال سؤال جديد الآن.")
 
     def _on_save_ai_config(self):
         space_url = self.ai_space_var.get().strip() or DEFAULT_SPACE_URL
@@ -2432,6 +2495,9 @@ class BilanApp(tk.Tk):
         elif kind == "ai_cloud":
             self.ai_chat_text.insert("end", "Genisi 5 Nexus [☁️ سحابي]:\n", "ai_hdr")
             self.ai_chat_text.insert("end", f"{text}\n\n", "ai_body")
+        elif kind == "ai_web":
+            self.ai_chat_text.insert("end", "Genisi 5 Nexus [🌐 بحث الويب + الأرشيف]:\n", "ai_hdr")
+            self.ai_chat_text.insert("end", f"{text}\n\n", "ai_body")
         elif kind == "ai_local":
             self.ai_chat_text.insert("end", "Genisi 5 Nexus [💻 تحليل محلي ذكي]:\n", "ai_hdr")
             self.ai_chat_text.insert("end", f"{text}\n\n", "ai_body")
@@ -2448,16 +2514,24 @@ class BilanApp(tk.Tk):
         self._append_ai_chat("user", q)
         self._ai_busy = True
         self.btn_ai_send.config(state="disabled", text="جاري التفكير...")
-        self.ai_badge_lbl.config(text="⏳ جاري المعالجة...", bg="#D97706")
+        self.ai_badge_lbl.config(text="⏳ جاري المعالجة والبحث...", bg="#D97706")
 
         cur_y = self.an_year_var.get() if hasattr(self, "an_year_var") else "2026-2027"
         trim = self.an_trim_var.get() if hasattr(self, "an_trim_var") else "الكل (سنوي)"
         scope = self.an_uds_var.get() if hasattr(self, "an_uds_var") else "جميع الوحدات / EPSP Batna"
+        do_web = bool(self.ai_web_search_var.get()) if hasattr(self, "ai_web_search_var") else False
 
         def worker():
             try:
                 stats = self._analytics_stats or collect_analytics_data(annee=cur_y, trimestre=trim, selected_uds=scope)
-                reply, src = ask_genisi(q, stats, config=self.ai_cfg)
+                overview = list_archive_overview()
+                reply, src = ask_genisi(
+                    q,
+                    stats,
+                    config=self.ai_cfg,
+                    use_web_search=do_web,
+                    archive_overview=overview,
+                )
                 self._last_ai_summary = reply
                 self.after(0, lambda r=reply, s=src: self._on_ai_reply(r, s))
             except Exception as exc:
@@ -2471,10 +2545,12 @@ class BilanApp(tk.Tk):
         if src == "cloud":
             self.ai_badge_lbl.config(text="☁️ متصل بـ Genisi 5 Nexus", bg="#0F766E")
             self._append_ai_chat("ai_cloud", reply)
+        elif src == "web":
+            self.ai_badge_lbl.config(text="🌐 بحث الويب المباشر", bg="#0F766E")
+            self._append_ai_chat("ai_web", reply)
         else:
             self.ai_badge_lbl.config(text="💻 تحليل محلي ذكي", bg="#1D5B8A")
             self._append_ai_chat("ai_local", reply)
-
 
 if __name__ == "__main__":
     app = BilanApp()

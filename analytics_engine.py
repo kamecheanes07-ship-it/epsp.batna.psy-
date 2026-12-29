@@ -50,8 +50,11 @@ def _to_num(val) -> float:
         return 0.0
 
 
+_METRICS_CACHE: Dict[Tuple[str, float, int], Dict[str, object]] = {}
+
+
 def _read_uds_file_metrics(filepath: str) -> Dict[str, object]:
-    """يقرأ الأرقام الرئيسية من ملف UDS واحد (الأوراق الثلاث)."""
+    """يقرأ الأرقام الرئيسية من ملف UDS واحد بسرعة عالية (iter_rows + cache) مع حماية كاملة ضد NoneType."""
     out = {
         "detected": 0,      # H + M في trouble diagnostique
         "new_cases": 0,     # H
@@ -65,6 +68,15 @@ def _read_uds_file_metrics(filepath: str) -> Dict[str, object]:
     if not filepath or not os.path.isfile(filepath):
         return out
     try:
+        st = os.stat(filepath)
+        cache_key = (filepath, float(st.st_mtime), int(st.st_size))
+        cached = _METRICS_CACHE.get(cache_key)
+        if cached is not None:
+            return cached
+    except OSError:
+        cache_key = None
+
+    try:
         wb = openpyxl.load_workbook(filepath, data_only=True, read_only=True)
     except Exception:
         return out
@@ -72,40 +84,81 @@ def _read_uds_file_metrics(filepath: str) -> Dict[str, object]:
     try:
         if SHEET_TROUBLE in wb.sheetnames:
             ws = wb[SHEET_TROUBLE]
-            for r in range(19, 42):
-                h = sum(_to_num(ws.cell(r, c).value) for c in range(4, 8))   # D..G
-                m = sum(_to_num(ws.cell(r, c).value) for c in range(9, 13))  # I..L
-                pec = sum(_to_num(ws.cell(r, c).value) for c in range(14, 18))  # N..Q
+            for r_idx, row in enumerate(
+                ws.iter_rows(min_row=19, max_row=41, min_col=1, max_col=18, values_only=True),
+                start=19,
+            ):
+                if not row:
+                    continue
+                def _gv(col_1idx):
+                    idx = col_1idx - 1
+                    return row[idx] if idx < len(row) else None
+                h = sum(_to_num(_gv(c)) for c in range(4, 8))    # D..G
+                m = sum(_to_num(_gv(c)) for c in range(9, 13))   # I..L
+                pec = sum(_to_num(_gv(c)) for c in range(14, 18)) # N..Q
                 tot = h + m
                 if tot > 0 or pec > 0:
                     out["new_cases"] += int(round(h))
                     out["old_cases"] += int(round(m))
                     out["detected"] += int(round(tot))
                     out["pec"] += int(round(pec))
-                    lbl = str(ws.cell(r, 3).value or ws.cell(r, 2).value or f"Row {r}").strip()
+                    lbl = str(_gv(3) or _gv(2) or f"Row {r_idx}").strip()
                     lbl = re.sub(r"\s+", " ", lbl)[:36]
                     if lbl:
                         out["disorders"][lbl] = out["disorders"].get(lbl, 0) + int(round(tot))
 
         if SHEET_ORIENTE in wb.sheetnames:
             ws = wb[SHEET_ORIENTE]
-            for r in range(16, 59):
-                h = sum(_to_num(ws.cell(r, c).value) for c in range(4, 8))
-                m = sum(_to_num(ws.cell(r, c).value) for c in range(9, 13))
+            for row in ws.iter_rows(min_row=16, max_row=58, min_col=4, max_col=12, values_only=True):
+                if not row:
+                    continue
+                def _gvo(offset):
+                    return row[offset] if offset < len(row) else None
+                h = sum(_to_num(_gvo(c - 4)) for c in range(4, 8))
+                m = sum(_to_num(_gvo(c - 4)) for c in range(9, 13))
                 out["oriented"] += int(round(h))
                 out["oriented_pec"] += int(round(m))
 
         if SHEET_COMM in wb.sheetnames:
             ws = wb[SHEET_COMM]
-            for r in range(17, max(27, ws.max_row + 1)):
-                a = str(ws.cell(r, 1).value or "").strip()
-                b = ws.cell(r, 2).value
-                if (a and not re.fullmatch(r"T\s*\d+\s*:?", a, flags=re.I)) or b is not None:
+            max_r_raw = ws.max_row
+            max_r = max(27, int(max_r_raw)) if isinstance(max_r_raw, int) and max_r_raw > 0 else 120
+            max_r = min(max_r, 300)
+            for row in ws.iter_rows(min_row=17, max_row=max_r, min_col=1, max_col=2, values_only=True):
+                if not row:
+                    continue
+                a = str(row[0] or "").strip() if len(row) >= 1 else ""
+                b = row[1] if len(row) >= 2 else None
+                if (a and not re.fullmatch(r"T\s*\d+\s*:?", a, flags=re.I)) or (b is not None and str(b).strip() != ""):
                     out["comm_events"] += 1
     finally:
         wb.close()
+
+    if cache_key is not None:
+        _METRICS_CACHE[cache_key] = out
     return out
 
+
+def list_archive_overview(desktop_dir: Optional[str] = None) -> Dict[str, object]:
+    """يعطي ملخصاً سريعاً لعدد الملفات في جميع مجلدات الأرشيف (UDS + Psychologie + DSS)."""
+    dirs = get_uds_dirs(desktop_dir)
+    root = dirs["root_stats_dir"]
+    counts = {"uds": 0, "psycho": 0, "dss": 0, "total": 0}
+    if not os.path.isdir(root):
+        return counts
+    for r_dir, _ds, fns in os.walk(root):
+        low = r_dir.lower()
+        for fn in fns:
+            if not fn.lower().endswith(".xlsx") or fn.startswith("~$"):
+                continue
+            counts["total"] += 1
+            if "psycholog" in low:
+                counts["psycho"] += 1
+            elif "dss" in low:
+                counts["dss"] += 1
+            else:
+                counts["uds"] += 1
+    return counts
 
 def collect_analytics_data(
     annee: str = "2026-2027",
