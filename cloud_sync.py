@@ -76,16 +76,17 @@ def load_hf_config() -> Dict[str, str]:
                     return {
                         "repo_id": str(data.get("repo_id") or DEFAULT_REPO_ID).strip(),
                         "token": str(data.get("token") or "").strip(),
+                        "auto_sync": bool(data.get("auto_sync", True)),
                     }
             except Exception:
                 continue
-    return {"repo_id": DEFAULT_REPO_ID, "token": ""}
+    return {"repo_id": DEFAULT_REPO_ID, "token": "", "auto_sync": True}
 
 
-def save_hf_config(repo_id: str, token: str) -> str:
+def save_hf_config(repo_id: str, token: str, auto_sync: bool = True) -> str:
     repo_id = (repo_id or DEFAULT_REPO_ID).strip()
     token = (token or "").strip()
-    payload = {"repo_id": repo_id, "token": token}
+    payload = {"repo_id": repo_id, "token": token, "auto_sync": bool(auto_sync)}
     target = _writable_config_path()
     try:
         os.makedirs(os.path.dirname(target), exist_ok=True)
@@ -259,3 +260,24 @@ def delete_cloud_file(repo_id: str, token: str, path_in_repo: str) -> None:
         repo_type="dataset",
         commit_message=f"Delete {path_in_repo} from EPSP Batna app",
     )
+
+
+def snapshot_local_archive(local_root: Optional[str] = None) -> Dict[str, Tuple[int, float]]:
+    """يرجع بصمة الملفات المحلية (المسار النسبي -> (الحجم، وقت التعديل)) لاكتشاف أي ملف جديد تلقائياً."""
+    local_root = local_root or get_stats_root()
+    snap: Dict[str, Tuple[int, float]] = {}
+    if not os.path.isdir(local_root):
+        return snap
+    for root, dirs, files in os.walk(local_root):
+        dirs[:] = [d for d in dirs if d != "__pycache__"]
+        for fn in files:
+            if fn.startswith("~$") or fn.endswith(".tmp") or fn in (".hf_config.json", CONFIG_FILENAME):
+                continue
+            fp = os.path.join(root, fn)
+            try:
+                st = os.stat(fp)
+                rel = os.path.relpath(fp, local_root).replace("\\", "/")
+                snap[rel] = (st.st_size, round(st.st_mtime, 1))
+            except OSError:
+                continue
+    return snap

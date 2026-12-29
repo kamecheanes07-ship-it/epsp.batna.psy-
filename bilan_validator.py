@@ -1398,14 +1398,50 @@ def _sum_files(filepaths: List[str]) -> Dict[str, Dict[str, object]]:
     return totals
 
 
-def _find_all_xlsx_in_dir(folder: str) -> List[str]:
+def _is_total_summary_file(filename: str) -> bool:
+    low = filename.lower()
+    return low.endswith(" total.xlsx") or low.endswith("_total.xlsx")
+
+
+def _find_all_xlsx_in_dir(folder: str, include_total: bool = False) -> List[str]:
     if not os.path.isdir(folder):
         return []
     return [
         os.path.join(folder, fn)
         for fn in sorted(os.listdir(folder))
-        if fn.lower().endswith(".xlsx") and not fn.startswith("~$")
+        if fn.lower().endswith(".xlsx")
+        and not fn.startswith("~$")
+        and (include_total or not _is_total_summary_file(fn))
     ]
+
+
+def _update_trim_total_if_multiple(
+    trim_dir: str,
+    uds_folder_name: str,
+    uds_label: str,
+    annee_label: str,
+    trim_label: str,
+    template_filepath: str,
+) -> Optional[str]:
+    """ينشئ ملف إكسل باسم (<اسم الوحدة> Total.xlsx) داخل نفس مجلد الفصل إذا كان هناك طبيبان/ملفان أو أكثر،
+    ويحذفه إذا بقي ملف واحد فقط حتى لا يبقى ملف قديم غير دقيق."""
+    total_path = os.path.join(trim_dir, f"{uds_folder_name} Total.xlsx")
+    doc_files = _find_all_xlsx_in_dir(trim_dir, include_total=False)
+    if len(doc_files) >= 2:
+        t_updates = _sum_files(doc_files)
+        for sname in REQUIRED_SHEETS:
+            t_updates[sname]["B9"] = uds_label
+            t_updates[sname]["B10"] = annee_label
+            t_updates[sname]["B11"] = trim_label
+        _write_cells_preserving_template(template_filepath, total_path, t_updates)
+        return total_path
+    else:
+        if os.path.isfile(total_path):
+            try:
+                os.remove(total_path)
+            except OSError:
+                pass
+        return None
 
 
 def _find_first_xlsx_in_dir(folder: str) -> Optional[str]:
@@ -1459,8 +1495,21 @@ def save_and_aggregate(
                 raise FileExistsError(f"يوجد ملف محفوظ مسبقاً: {old_fp}")
             if os.path.abspath(old_fp) != os.path.abspath(dest_trim_file):
                 os.remove(old_fp)
+        old_total_fp = os.path.join(trim_dir, f"{uds_folder_name} Total.xlsx")
+        if os.path.isfile(old_total_fp):
+            os.remove(old_total_fp)
 
     shutil.copy2(source_filepath, dest_trim_file)
+
+    # إنشاء أو حذف ملف "<اسم الوحدة> Total.xlsx" داخل نفس مجلد الفصل حسب عدد ملفات الأطباء
+    uds_trim_total_file = _update_trim_total_if_multiple(
+        trim_dir=trim_dir,
+        uds_folder_name=uds_folder_name,
+        uds_label=res.uds,
+        annee_label=res.annee,
+        trim_label=res.trimestre,
+        template_filepath=template_filepath,
+    )
 
     uds_trims = []
     for t_sub in ["1ER TRIMESTRE", "2EME TRIMESTRE", "3EME TRIMESTRE"]:
@@ -1523,6 +1572,7 @@ def save_and_aggregate(
     return {
         "base_dir": base_dir,
         "uds_trim_file": dest_trim_file,
+        "uds_trim_total_file": uds_trim_total_file,
         "uds_annuel_file": uds_annuel_file if uds_trims else None,
         "uds_trims_count": len(uds_trims),
         "epsp_trim_file": epsp_trim_file if epsp_trim_sources else None,
@@ -1607,7 +1657,8 @@ def rebuild_all_aggregates(
             uds_trims = []
             uds_label = ud
             for t_sub in ["1ER TRIMESTRE", "2EME TRIMESTRE", "3EME TRIMESTRE"]:
-                f_list = _find_all_xlsx_in_dir(os.path.join(uds_year_dir, t_sub))
+                t_dir = os.path.join(uds_year_dir, t_sub)
+                f_list = _find_all_xlsx_in_dir(t_dir)
                 if f_list:
                     uds_trims.extend(f_list)
                     f_t = f_list[0]
@@ -1620,6 +1671,14 @@ def rebuild_all_aggregates(
                         wb_m.close()
                     except Exception:
                         pass
+                    _update_trim_total_if_multiple(
+                        trim_dir=t_dir,
+                        uds_folder_name=ud,
+                        uds_label=uds_label,
+                        annee_label=yr,
+                        trim_label=t_sub,
+                        template_filepath=template_filepath,
+                    )
             if uds_trims:
                 os.makedirs(os.path.join(uds_year_dir, "ANNUEL"), exist_ok=True)
                 uds_annuel_file = os.path.join(

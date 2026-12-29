@@ -67,6 +67,7 @@ from cloud_sync import (
     upload_custom_file as hf_upload_custom_file,
     download_cloud_file as hf_download_single,
     delete_cloud_file as hf_delete_single,
+    snapshot_local_archive as hf_snapshot_local,
 )
 
 
@@ -98,12 +99,17 @@ class BilanApp(tk.Tk):
         self.cloud_cfg: dict = load_hf_config()
         self.cloud_files_all: list[str] = []
         self.cloud_busy: bool = False
+        self._auto_sync_var = tk.BooleanVar(value=bool(self.cloud_cfg.get("auto_sync", True)))
+        self._auto_sync_running: bool = False
+        self._auto_sync_pending: bool = False
+        self._local_archive_snap: dict = hf_snapshot_local()
 
         self._setup_styles()
         self._build_ui()
         self.refresh_dashboard()
         self.refresh_psycho_summary()
         self.refresh_dss_dashboard()
+        self.after(12000, self._poll_local_archive_for_auto_sync)
 
     def _setup_styles(self):
         style = ttk.Style(self)
@@ -194,6 +200,17 @@ class BilanApp(tk.Tk):
             cursor="hand2",
             command=self.on_open_stats_folder,
         ).pack(side="left", padx=(16, 6), pady=15)
+
+        self.lbl_hdr_sync = tk.Label(
+            header,
+            text="☁️ مزامنة تلقائية" if self._auto_sync_var.get() else "☁️ يدوي",
+            font=("Segoe UI", 8, "bold"),
+            bg="#0F766E" if self._auto_sync_var.get() else "#475569",
+            fg="#FFFFFF",
+            padx=10,
+            pady=4,
+        )
+        self.lbl_hdr_sync.pack(side="left", padx=6, pady=18)
 
         tk.Button(
             header,
@@ -585,12 +602,14 @@ class BilanApp(tk.Tk):
                 "تم الحفظ بنجاح",
                 f"تم حفظ الملف وتحديث المجاميع!\n\n"
                 f"• ملف الوحدة: {out['uds_trim_file']}\n"
+                f"{('• مجموع ملفات الوحدة (Total): ' + str(out['uds_trim_total_file']) + chr(10)) if out.get('uds_trim_total_file') else ''}"
                 f"• السنوي للوحدة ({out['uds_trims_count']} فصل): {out['uds_annuel_file']}\n"
                 f"• EPSP Batna للفصل ({out['uds_count_in_trim']} وحدة): {out['epsp_trim_file']}\n"
                 f"• EPSP Batna السنوي ({out['uds_count_in_annuel']} وحدة): {out['epsp_annuel_file']}",
             )
             self.status_banner.config(text="✅  تم الحفظ وتحديث المجاميع بنجاح", bg="#C6F6D5", fg="#22543D")
             self.refresh_dashboard()
+            self._trigger_auto_cloud_sync("حفظ ملف UDS")
         except Exception as e:
             messagebox.showerror("خطأ أثناء الحفظ", str(e))
 
@@ -674,6 +693,7 @@ class BilanApp(tk.Tk):
             save_and_aggregate(p, self.template_path, allow_overwrite=True, add_alongside=add_alongside)
             saved += 1
         self.refresh_dashboard()
+        self._trigger_auto_cloud_sync("حفظ جماعي UDS")
         messagebox.showinfo("تم الحفظ الجماعي", f"تم حفظ {saved} ملفاً سليماً وتحديث المجاميع السنوية ومجاميع EPSP Batna بنجاح!")
 
     def refresh_dashboard(self):
@@ -1291,6 +1311,7 @@ class BilanApp(tk.Tk):
             if last_yr:
                 self.dss_year_var.set(last_yr)
             self.refresh_dss_dashboard()
+            self._trigger_auto_cloud_sync("حفظ ملف DSS")
             self.lbl_dss_banner.config(
                 text=f"✅ تم حفظ {len(valid_items)} ملفاً وتحديث جميع مجاميع DSS بنجاح",
                 bg="#C6F6D5",
@@ -1485,6 +1506,21 @@ class BilanApp(tk.Tk):
         self.cmb_cloud_folder.set("Autres")
         self.cmb_cloud_folder.pack(side="right", padx=4)
 
+        auto_row = tk.Frame(act_card, bg="#FFFFFF")
+        auto_row.pack(fill="x", pady=(8, 0))
+        tk.Checkbutton(
+            auto_row,
+            text="تفعيل المزامنة السحابية التلقائية (Automation): رفع أي ملف جديد أو معدّل داخل cordinatrice statistics تلقائياً",
+            variable=self._auto_sync_var,
+            font=("Segoe UI", 9, "bold"),
+            bg="#FFFFFF",
+            fg="#0F766E",
+            activebackground="#FFFFFF",
+            selectcolor="#E6F4EA",
+            cursor="hand2",
+            command=self._on_toggle_auto_sync,
+        ).pack(side="right")
+
         self.lbl_cloud_status = tk.Label(
             act_card,
             text="جاهز للمزامنة مع المستودع: " + (self.cloud_cfg.get("repo_id") or DEFAULT_REPO_ID),
@@ -1598,7 +1634,7 @@ class BilanApp(tk.Tk):
 
     def on_cloud_save_config(self):
         repo_id, token = self._get_hf_creds()
-        saved_to = save_hf_config(repo_id, token)
+        saved_to = save_hf_config(repo_id, token, auto_sync=self._auto_sync_var.get())
         self.cloud_cfg = {"repo_id": repo_id, "token": token}
         self._set_cloud_status(f"✅ تم حفظ إعدادات الاتصال محلياً بنجاح.", "ok")
         messagebox.showinfo("تم الحفظ", f"تم حفظ إعدادات Hugging Face بنجاح في:\n{saved_to}")
@@ -1630,7 +1666,7 @@ class BilanApp(tk.Tk):
             return
         if not messagebox.askyesno("تأكيد المزامنة", f"هل تريد رفع ومزامنة كل ملفات:\n{local_root}\nإلى المستودع:\n{repo_id}؟"):
             return
-        save_hf_config(repo_id, token)
+        save_hf_config(repo_id, token, auto_sync=self._auto_sync_var.get())
         self._set_cloud_busy(True)
         self._set_cloud_status("⏳ جاري رفع كامل مجلد الإحصائيات إلى السحابة...", "info")
 
@@ -1648,7 +1684,7 @@ class BilanApp(tk.Tk):
         local_root = get_stats_root()
         if not messagebox.askyesno("تأكيد الاسترجاع", f"هل تريد تنزيل واسترجاع ملفات الأرشيف من:\n{repo_id}\nإلى المجلد المحلي:\n{local_root}؟"):
             return
-        save_hf_config(repo_id, token)
+        save_hf_config(repo_id, token, auto_sync=self._auto_sync_var.get())
         self._set_cloud_busy(True)
         self._set_cloud_status("⏳ جاري استرجاع الأرشيف من السحابة...", "info")
 
@@ -1670,7 +1706,7 @@ class BilanApp(tk.Tk):
             return
         repo_id, token = self._get_hf_creds()
         folder = self.cmb_cloud_folder.get().strip() or "Autres"
-        save_hf_config(repo_id, token)
+        save_hf_config(repo_id, token, auto_sync=self._auto_sync_var.get())
         self._set_cloud_busy(True)
         self._set_cloud_status(f"⏳ جاري رفع {len(paths)} ملف إلى {folder}/ ...", "info")
 
@@ -1772,6 +1808,87 @@ class BilanApp(tk.Tk):
                 self.on_cloud_refresh_list()
         else:
             messagebox.showerror("الأرشيف السحابي", msg)
+
+
+    def _on_toggle_auto_sync(self):
+        enabled = bool(self._auto_sync_var.get())
+        repo_id, token = self._get_hf_creds()
+        save_hf_config(repo_id, token, auto_sync=enabled)
+        self.cloud_cfg["auto_sync"] = enabled
+        if hasattr(self, "lbl_hdr_sync"):
+            self.lbl_hdr_sync.config(
+                text="☁️ مزامنة تلقائية" if enabled else "☁️ يدوي",
+                bg="#0F766E" if enabled else "#475569",
+            )
+        if enabled:
+            self._set_cloud_status("✅ تم تفعيل المزامنة السحابية التلقائية (Automation).", "ok")
+            self._poll_local_archive_for_auto_sync(schedule_next=False)
+        else:
+            self._set_cloud_status("⏸️ تم إيقاف المزامنة التلقائية (الرفع يدوي فقط).", "warn")
+
+    def _poll_local_archive_for_auto_sync(self, schedule_next: bool = True):
+        try:
+            if self._auto_sync_var.get() and not self.cloud_busy and not self._auto_sync_running:
+                new_snap = hf_snapshot_local()
+                if new_snap != self._local_archive_snap and len(new_snap) > 0:
+                    # تحقق من وجود إضافات أو تعديلات فعلية
+                    changed = any(
+                        k not in self._local_archive_snap or self._local_archive_snap[k] != v
+                        for k, v in new_snap.items()
+                    )
+                    self._local_archive_snap = new_snap
+                    if changed:
+                        self._trigger_auto_cloud_sync("ملف جديد/معدّل في الأرشيف")
+                else:
+                    self._local_archive_snap = new_snap
+        except Exception:
+            pass
+        if schedule_next:
+            self.after(12000, self._poll_local_archive_for_auto_sync)
+
+    def _trigger_auto_cloud_sync(self, reason: str = "تحديث محلي"):
+        if not self._auto_sync_var.get():
+            return
+        repo_id, token = self._get_hf_creds()
+        if not repo_id or not token:
+            return
+        local_root = get_stats_root()
+        if not os.path.isdir(local_root):
+            return
+        if self._auto_sync_running:
+            self._auto_sync_pending = True
+            return
+
+        self._auto_sync_running = True
+        self._auto_sync_pending = False
+        if hasattr(self, "lbl_hdr_sync"):
+            self.lbl_hdr_sync.config(text="⏳ جاري الرفع...", bg="#D97706")
+        self._set_cloud_status(f"⏳ مزامنة تلقائية ({reason}) جارية في الخلفية...", "info")
+
+        def worker():
+            try:
+                cnt = hf_upload_archive(repo_id, token, local_root=local_root)
+                self._local_archive_snap = hf_snapshot_local(local_root)
+                self.after(0, lambda: self._on_auto_sync_done(True, f"متزامن تلقائياً ({cnt} ملف)"))
+            except Exception as exc:
+                self.after(0, lambda e=exc: self._on_auto_sync_done(False, f"تعذّرت المزامنة التلقائية: {e}"))
+
+        threading.Thread(target=worker, daemon=True).start()
+
+    def _on_auto_sync_done(self, ok: bool, msg: str):
+        self._auto_sync_running = False
+        if ok:
+            if hasattr(self, "lbl_hdr_sync"):
+                self.lbl_hdr_sync.config(text="☁️ متزامن ✓", bg="#0F766E")
+            self._set_cloud_status(f"✅ {msg}", "ok")
+        else:
+            if hasattr(self, "lbl_hdr_sync"):
+                self.lbl_hdr_sync.config(text="⚠️ خطأ مزامنة", bg="#B91C1C")
+            self._set_cloud_status(f"⚠️ {msg}", "err")
+
+        if self._auto_sync_pending:
+            self._auto_sync_pending = False
+            self.after(1500, lambda: self._trigger_auto_cloud_sync("تحديثات إضافية"))
 
 
 if __name__ == "__main__":
