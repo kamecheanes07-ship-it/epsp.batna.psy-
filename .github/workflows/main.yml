@@ -17,14 +17,27 @@ jobs:
         with:
           python-version: "3.11"
 
+      - name: Ensure hf_config.json
+        env:
+          HF_TOKEN: ${{ secrets.HF_TOKEN }}
+        shell: pwsh
+        run: |
+          if (-not (Test-Path "hf_config.json")) {
+            @{
+              repo_id = "anesn-728/EPSP_Batna_psy_cor_statics"
+              token = "$env:HF_TOKEN"
+              auto_sync = $true
+            } | ConvertTo-Json | Set-Content -Path "hf_config.json" -Encoding UTF8
+          }
+
       - name: Install dependencies
         run: |
           python -m pip install --upgrade pip
-          pip install openpyxl pyinstaller huggingface_hub
+          pip install openpyxl pyinstaller huggingface_hub matplotlib python-pptx gradio_client pillow
 
       - name: Build Bilan_UDS_App.exe
         run: |
-          pyinstaller --noconfirm --onefile --windowed --name "Bilan_UDS_App" --add-data "BILAN uds 2026-2027 nouveau .xlsx;." --add-data "BILAN_DSS_ACTIVITES_TEMPLATE.xlsx;." --add-data "hf_config.json;." --hidden-import psychologie_manager --hidden-import dss_manager --hidden-import cloud_sync --hidden-import huggingface_hub app_gui.py
+          pyinstaller --noconfirm --onefile --windowed --name "Bilan_UDS_App" --add-data "BILAN uds 2026-2027 nouveau .xlsx;." --add-data "BILAN_DSS_ACTIVITES_TEMPLATE.xlsx;." --add-data "hf_config.json;." --hidden-import psychologie_manager --hidden-import dss_manager --hidden-import cloud_sync --hidden-import analytics_engine --hidden-import ai_assistant --hidden-import huggingface_hub --hidden-import matplotlib --hidden-import pptx --hidden-import gradio_client --hidden-import PIL app_gui.py
 
       - name: Upload EXE Artifact
         uses: actions/upload-artifact@v4
